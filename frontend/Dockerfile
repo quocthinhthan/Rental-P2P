@@ -1,17 +1,21 @@
+# syntax=docker/dockerfile:1.7
 # Stage 1: Build Vite React static bundle
 FROM node:24-bookworm-slim AS builder
 
 WORKDIR /usr/src/app
 
 COPY package.json package-lock.json ./
-RUN npm ci
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --no-audit --no-fund
 
 COPY . .
 
 ARG REACT_APP_API_URL
 ARG REACT_APP_SOCKET_URL
+ARG REACT_APP_EKYC_MIRROR_LIVENESS=false
 ENV REACT_APP_API_URL=${REACT_APP_API_URL}
 ENV REACT_APP_SOCKET_URL=${REACT_APP_SOCKET_URL}
+ENV REACT_APP_EKYC_MIRROR_LIVENESS=${REACT_APP_EKYC_MIRROR_LIVENESS}
 
 RUN npm run build
 
