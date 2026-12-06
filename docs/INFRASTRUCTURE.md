@@ -43,13 +43,13 @@ Agent tiếp quản phải đọc hết tài liệu này trước khi đề xu�
 | Public IP VM | Không ghi trong tài liệu | TODO xác định từ console khi kiểm tra; không dùng IP Cloudflare làm origin |
 | OS distribution/version | Chưa xác nhận | TODO |
 | Container runtime | Docker | VERIFIED |
-| Docker Compose file / project directory | `/opt/Rental-P2P-MVP/docker-compose.prod.yml`, dùng `.env.prod` với `NGINX_CONF_FILE=nginx.tunnel.conf`; đã đồng bộ với [`docker-compose.prod.yml`](../docker-compose.prod.yml) và [`.env.prod.example`](../.env.prod.example) | VERIFIED trên VPS và VERIFIED (REPO) |
+| Docker Compose file / project directory | **Chính thức (`VERIFIED` 2026-12-06):** `/opt/Rental-P2P-MVP/docker-compose.registry.yml` (pull digest-pinned images từ GHCR, dùng `.env.prod` với `NGINX_CONF_FILE=nginx.tunnel.conf`). File [`docker-compose.prod.yml`](../docker-compose.prod.yml) giữ lại làm cấu hình **legacy/recovery** khi cần thiết. | VERIFIED trên VPS và VERIFIED (REPO) |
 | Frontend | React 18 + Vite 8 build ra `build/` và phục vụ qua `nginx:stable-alpine` ([`frontend/Dockerfile`](../frontend/Dockerfile), [`frontend/vite.config.js`](../frontend/vite.config.js)) | VERIFIED (REPO) và khớp `/assets/index-*.js` trên production |
 | Reverse proxy | Nginx container (`rental_p2p_nginx`), mount [`nginx/nginx.tunnel.conf`](../nginx/nginx.tunnel.conf) (`listen 80`, không publish port ra host, khôi phục IP thật qua `CF-Connecting-IP`) | VERIFIED trên VPS và VERIFIED (REPO); Certbot timer/cron trên host đã tắt/xóa (`VERIFIED`) |
 | Backend | Node.js 24 + Express 4 + Mongoose + Socket.IO, TCP/5000 nội bộ ([`backend/server.js`](../backend/server.js), [`backend/Dockerfile`](../backend/Dockerfile)) | VERIFIED cả ở repo lẫn runtime trên `rental-vps` |
 | Messaging | RabbitMQ (`rabbitmq:3.13-management-alpine`, volume `rabbitmq-data`, durable queue `notification_queue`) + Node.js worker ([`notification-worker/Dockerfile`](../notification-worker/Dockerfile), [`backend/config/rabbitmq.js`](../backend/config/rabbitmq.js), [`notification-worker/worker.js`](../notification-worker/worker.js)) | VERIFIED container tồn tại, xử lý thực tế `notification_queue` và gửi email SMTP thành công |
 | Database / object storage | MongoDB Atlas ngoài container (`MONGO_URI`) và Cloudinary (`CLOUDINARY_*`) theo [`.env.prod.example`](../.env.prod.example); cluster/backup/restore production chưa audit | VERIFIED (REPO) kiến trúc; TODO xác minh production cluster, IP allowlist và backup |
-| CI/CD / Deploy workflow | **VERIFIED (VPS hiện tại):** Deploy thực tế trên VPS vẫn đang dùng `/opt/Rental-P2P-MVP/deploy.sh` (untracked trên VPS): `git pull` → `docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build [service]` → `docker image prune -f` → `docker compose ps`. **IMPLEMENTED IN REPO (chưa deploy production):** Đã bổ sung `.github/workflows/ci.yml`, `.github/workflows/release-images.yml`, `docker-compose.registry.yml`, `scripts/deploy.sh`, `scripts/rollback.sh`, `scripts/status.sh` và [`docs/DEPLOYMENT.md`](DEPLOYMENT.md) để chuyển Docker build sang GitHub Actions + GHCR (manual CD qua SSH IAP). **TODO:** Cấu hình `CANONICAL_REPOSITORY`, chạy workflow lần đầu và migrate production. | VERIFIED trên VPS cho luồng cũ; IMPLEMENTED IN REPO cho luồng GHCR mới |
+| CI/CD / Deploy workflow | **VERIFIED (chính thức từ 2026-12-06):** GitHub Actions CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) + Build & Publish lên private GHCR ([`.github/workflows/release-images.yml`](../.github/workflows/release-images.yml)) + Manual CD qua SSH IAP bằng [`scripts/deploy.sh`](../scripts/deploy.sh) và [`docker-compose.registry.yml`](../docker-compose.registry.yml). Active release đã xác minh: `ef582f4bc131c8064b6e32d822a71e6bcb8fb250` (`2026-12-06T07:58:03Z`), backup `20261206T075724Z-pre-ef582f4` (`VALID`), state & logs tại `~/rental-deploy/`. Root `/opt/Rental-P2P-MVP/deploy.sh` (untracked) là **legacy**, không dùng cho release thông thường. **TODO:** Chưa chạy rollback thực tế trên production. Xem [`docs/DEPLOYMENT.md`](DEPLOYMENT.md). | VERIFIED cho CI/CD & GHCR deploy; TODO cho rollback thực tế |
 | Public URL | `https://rental.thanquocthinh.id.vn` | VERIFIED |
 | Cloudflare zone | `thanquocthinh.id.vn` | VERIFIED |
 | Cloudflare Tunnel | `rentalhub-production` (`rental_p2p_cloudflared`); DNS `CNAME` Proxied trỏ về `<tunnel-id>.cfargotunnel.com`; ingress version 4 chỉ có 1 route `rental.thanquocthinh.id.vn` → `http://nginx:80` | VERIFIED |
@@ -549,17 +549,17 @@ Mọi developer và AI Agent tiếp quản dự án bắt buộc phải tuân th
 
 ### 10.4. Deploy & Rollback guidance
 
-**Quy trình deploy hiện hành trên VPS (`VERIFIED`):** Tại `/opt/Rental-P2P-MVP`, chạy script `/opt/Rental-P2P-MVP/deploy.sh` (hiện untracked trên VPS), thực hiện lần lượt:
-1. `git pull`
-2. `docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build [service]`
-3. `docker image prune -f`
-4. `docker compose ps`
+**Quy trình deploy chính thức trên VPS (`VERIFIED` ngày 2026-12-06):** Sử dụng registry-based deployment ([`docs/DEPLOYMENT.md`](DEPLOYMENT.md)) — **không build Docker images trực tiếp trên VPS trong deployment thông thường**:
+1. Merge lên `main` → GitHub Actions `Build & Publish Docker Images` chạy test/build và publish `linux/amd64` images + atomic release manifest lên private GHCR.
+2. SSH qua Google Cloud IAP vào `rental-vps` (`/opt/Rental-P2P-MVP`), cập nhật repo (`git pull --ff-only origin main`), chạy `bash scripts/deploy.sh --check` và `bash scripts/deploy.sh --release <FULL_COMMIT_SHA>` (khuyến nghị trong `tmux`).
+3. Theo dõi trạng thái bằng `bash scripts/status.sh` và logs tại `~/rental-deploy/logs/`.
+4. **Legacy:** `/opt/Rental-P2P-MVP/deploy.sh` (untracked ở root) là legacy, không sử dụng cho release thông thường; [`docker-compose.prod.yml`](../docker-compose.prod.yml) chỉ giữ làm cấu hình legacy/recovery.
 
 | Loại thay đổi | Rollback nguyên tắc |
 | --- | --- |
 | WAF / rate limit | Khôi phục expression/action/order/threshold snapshot; nếu cần disable rule mới gây lỗi thì phải được duyệt, không tắt toàn bộ WAF. |
 | DNS / Tunnel | Khôi phục record/route cũ đã ghi nhận, xác nhận connector health, DNS propagation và URL. Không tạo public origin mapping. |
-| Docker / application | Checkout lại commit/tag đã biết hoạt động tại `/opt/Rental-P2P-MVP` và rebuild bằng `docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build [service]`; giữ nguyên persistent volumes (`rabbitmq-data`); migration rollback phải có quy trình riêng. Lưu ý `deploy.sh` có `docker image prune -f` nên cần xác định trước commit ổn định để rebuild khi rollback. |
+| Docker / application | Dùng `bash scripts/rollback.sh --list` và `bash scripts/rollback.sh --release <PREVIOUS_SHA_OR_VALID_BACKUP_ID>` (dùng [`docker-compose.registry.yml`](../docker-compose.registry.yml), `--no-build --no-deps`, giữ nguyên `rabbitmq-data`, `cloudflared` và `.env.prod` secrets). **Lưu ý:** Rollback thực tế trên production chưa được chạy kiểm thử (`TODO`); application rollback không hoàn tác database migration. |
 | SSH / firewall | Giữ phiên quản trị cũ và đường recovery, khôi phục rule/config cụ thể; không reset toàn bộ firewall tùy tiện. |
 | Cache | Khôi phục header/rule cũ, purge URL bị ảnh hưởng nếu cần; không purge toàn zone mặc định. |
 
@@ -601,7 +601,8 @@ Theo dõi 24–48 giờ sau rule change: số events theo rule, blocked/challeng
 | P1 | Bật/xác minh HSTS trực tiếp tại Cloudflare Edge Certificates (do `nginx/nginx.tunnel.conf` không phát `Strict-Transport-Security`; không bật `includeSubDomains`/preload khi chưa đánh giá toàn zone) | TODO; HSTS ở bản curl cũ chỉ là cache từ `nginx.https.conf` |
 | P1 | Kiểm tra Google VPC firewall chỉ cho ingress quản trị cần thiết, IAP IAM/MFA và quyền sudo | TODO; UFW IAP đã VERIFIED |
 | P1 | Audit authorization backend: JWT/session, Admin/User, ownership/IDOR/BOLA, auth abuse, `/api-docs` exposure và sensitive data | TODO; chưa audit toàn diện |
-| P1 | Inventory MongoDB Atlas / Cloudinary / persistent storage trên production, backup, restore test, IP allowlist, secret handling | TODO; loại dịch vụ đã xác nhận từ `.env.prod.example`, runtime cluster/backup chưa audit |
+| P1 | Inventory MongoDB Atlas / Cloudinary / persistent storage trên production, IP allowlist, secret handling (DB backup automation và staging env được bỏ qua trong giai đoạn MVP theo quyết định của chủ dự án) | TODO cho inventory/allowlist; DB backup & staging OUT OF SCOPE (MVP) |
+| P2 | Kiểm thử thực tế quy trình rollback (`scripts/rollback.sh`) trên production trong cửa sổ phù hợp | TODO (script đã implement & unit-test, chưa chạy rollback thực tế) |
 | P1 | Xác nhận DNS record `rental-test.thanquocthinh.id.vn` và wildcard DNS | Route Tunnel ingress v4 đã xác nhận xóa (`VERIFIED`); DNS record/wildcard TODO |
 | P2 | Kiểm tra Bot Fight Mode, managed rules, SSL/TLS mode và ảnh hưởng API clients | TODO |
 | P2 | Xác nhận VM có public IPv6 không và test từ mạng ngoài nếu có | TODO |
@@ -664,7 +665,8 @@ Thông tin plan, dashboard, giới hạn và tài liệu nhà cung cấp có th�
 | 2026-11-27 | Tạo tài liệu bàn giao infrastructure/security baseline | Documentation only; không thay đổi server/dashboard |
 | 2026-11-27 | Tích hợp tài liệu vào `docs/INFRASTRUCTURE.md`, đối chiếu read-only với repository, bổ sung quy tắc bắt buộc vào `.agents/AGENTS.md` và liên kết trong `README.md` | Documentation only; không thay đổi source code, runtime config, server hoặc Cloudflare |
 | 2026-11-27 | Đồng bộ cấu hình production repo (`nginx/nginx.tunnel.conf`, `docker-compose.prod.yml`, `.env.prod.example`) khớp trạng thái đã kiểm chứng trên `rental-vps` (`/opt/Rental-P2P-MVP`); cập nhật `docs/INFRASTRUCTURE.md` (sửa nhầm `.NET` → Node.js 24/Express 4, đóng drift Compose & Client IP `CF-Connecting-IP`, ghi nhận Tunnel `rentalhub-production` ingress v4, DNS CNAME Proxied, `deploy.sh`, tắt Certbot, Worker/RabbitMQ SMTP, và bổ sung TODO Edge HSTS) | VERIFIED trên VPS & đã đồng bộ repo; chờ duyệt trước khi commit/push |
-| 2026-12-06 | Implement Production CI/CD với GitHub Actions & GHCR tại local repo: `.github/workflows/ci.yml`, `.github/workflows/release-images.yml`, `docker-compose.registry.yml`, `scripts/deploy.sh`, `scripts/rollback.sh`, `scripts/status.sh`, tối ưu BuildKit cache & `.dockerignore`, tạo `docs/DEPLOYMENT.md` | IMPLEMENTED IN REPO (chưa commit/push, chưa cấu hình GitHub Variables, chưa migrate production VPS) |
+| 2026-12-06 | Implement Production CI/CD với GitHub Actions & GHCR tại local repo: `.github/workflows/ci.yml`, `.github/workflows/release-images.yml`, `docker-compose.registry.yml`, `scripts/deploy.sh`, `scripts/rollback.sh`, `scripts/status.sh`, tối ưu BuildKit cache & `.dockerignore`, tạo `docs/DEPLOYMENT.md` | IMPLEMENTED IN REPO |
+| 2026-12-06 | Hoàn tất migration production sang GitHub Actions + GHCR trên `rental-vps` (active release `ef582f4bc131c8064b6e32d822a71e6bcb8fb250` lúc `2026-12-06T07:58:03Z`, backup `20261206T075724Z-pre-ef582f4` `VALID`; backend `2e35d71ad16d` healthy, nginx `713ec5e7691d` running, worker `60eb03a013d3` running; `rabbitmq` & `cloudflared` giữ nguyên không restart; state/logs tại `~/rental-deploy/`). Đã xử lý và xác minh các sự cố ShellCheck (`SC2259`/`SC2034`/`SC2076`), invalid Docker Actions SHAs và containerd image digest resolution (`scripts/lib/docker_image_resolver.py`) | VERIFIED trên production VPS; rollback thực tế còn TODO; DB backup & staging OUT OF SCOPE (MVP) |
 
 Mẫu ghi thay đổi sau này:
 

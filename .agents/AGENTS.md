@@ -75,7 +75,7 @@ Mounted backend API groups in `server.js`:
 
 ### Local Scripts
 
-- Usual local startup on Windows: run `.\start-all.ps1` from repo root to launch backend, frontend, and notification worker. Production runs on Docker behind Cloudflare Tunnel (`docker-compose.prod.yml` currently on VPS; registry-based `docker-compose.registry.yml`, `.github/workflows/{ci,release-images}.yml`, and `scripts/{deploy,rollback,status}.sh` are implemented in repo — see `docs/INFRASTRUCTURE.md` and `docs/DEPLOYMENT.md`).
+- Usual local startup on Windows: run `.\start-all.ps1` from repo root to launch backend, frontend, and notification worker. Production uses registry-based deployment via GitHub Actions + private GHCR + `docker-compose.registry.yml` + `scripts/{deploy,rollback,status}.sh` (`VERIFIED` 2026-12-06; state/logs in `~/rental-deploy/`). Do NOT advise building Docker images on the VPS for normal releases; root `deploy.sh` is legacy and `docker-compose.prod.yml` is legacy/recovery only (see `docs/INFRASTRUCTURE.md` and `docs/DEPLOYMENT.md`).
 - Backend and worker load root `.env` (`MONGO_URI`, `JWT_SECRET`; connects RabbitMQ when `RABBITMQ_ENABLED=true`).
 - Backend only (`backend/`): `npm run dev` (nodemon) or `npm start` (`node server.js`).
 - Frontend only (`frontend/`): `npm start` or `npm run dev` runs Vite (`FRONTEND_PORT || 3000`); `npm run build` outputs to `build/`.
@@ -214,6 +214,7 @@ When touching these APIs from the frontend:
 - Every proposed infrastructure change must include its purpose, impact, risks, verification steps, and rollback strategy.
 - Prefer read-only inspection before proposing or executing changes.
 - Follow the 10-step maintenance workflow in `docs/INFRASTRUCTURE.md` and update the document and changelog after every approved and verified infrastructure change.
+- Never instruct or perform Docker image builds directly on the production VPS during normal deployments; use GitHub Actions + GHCR (`scripts/deploy.sh` + `docker-compose.registry.yml`). Root `deploy.sh` is legacy; `docker-compose.prod.yml` is legacy/recovery only.
 - Never expose credentials, tokens, private keys, database connection strings, or other sensitive information.
 
 ### Security Architecture Invariants (Must Preserve)

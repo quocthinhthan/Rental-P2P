@@ -1,208 +1,144 @@
 # Rental P2P MVP — Production CI/CD & Deployment Guide (GitHub Actions + GHCR)
 
+> **Official Production Workflow (`VERIFIED` on 2026-12-06):**  
+> Registry-based deployment via **GitHub Actions + GHCR + `docker-compose.registry.yml` + `scripts/deploy.sh`** is the official production release workflow on `rental-vps` (`/opt/Rental-P2P-MVP`).  
+> **Do NOT build Docker images directly on `rental-vps` for normal releases.** The legacy root `/opt/Rental-P2P-MVP/deploy.sh` (untracked on VPS) is deprecated for normal releases; `docker-compose.prod.yml` is retained strictly for legacy/emergency recovery.
+>
 > **Status labels used in this document:**
-> - **VERIFIED**: Observed and verified on production VPS `rental-vps` (`/opt/Rental-P2P-MVP`).
-> - **IMPLEMENTED IN REPO**: Workflows, Compose config, scripts, and docs committed/prepared locally in this repository; **not yet deployed on production**.
-> - **TODO**: Pending project owner configuration, first workflow run, or production migration.
-> - **PROPOSED**: Future improvement outside current MVP scope.
+> - **VERIFIED**: Observed and verified on production VPS `rental-vps` (`/opt/Rental-P2P-MVP`) and GitHub Actions.
+> - **IMPLEMENTED IN REPO**: Present in repository; not yet executed live on production.
+> - **TODO**: Not yet executed or still pending verification (e.g., live rollback drill).
+> - **OUT OF SCOPE (MVP)**: Explicitly deferred by project owner (database backup automation and staging environment).
 
 ---
 
-## 1. CI/CD Architecture (`IMPLEMENTED IN REPO`)
+## 1. Verified Production Baseline (`2026-12-06`)
 
-Production builds are offloaded from the 2 vCPU / 4 GB RAM VPS to GitHub-hosted Ubuntu runners. The VPS performs only image pull, healthchecked recreation, verification, and rollback.
+| Item | Verified State | Status |
+| --- | --- | --- |
+| Active release | `ef582f4bc131c8064b6e32d822a71e6bcb8fb250` (`2026-12-06T07:58:03Z`) | **VERIFIED** |
+| Pre-deployment backup | `20261206T075724Z-pre-ef582f4` (`snapshot.json` status: `VALID`) | **VERIFIED** |
+| Backend container (`rental_p2p_backend`) | `healthy`, image ID `2e35d71ad16d` | **VERIFIED** |
+| Nginx container (`rental_p2p_nginx`) | `running`, image ID `713ec5e7691d` | **VERIFIED** |
+| Worker container (`rental_p2p_worker`) | `running`, image ID `60eb03a013d3` | **VERIFIED** |
+| Infrastructure services (`rabbitmq`, `cloudflared`) | Untouched, no restart, existing runtime preserved | **VERIFIED** |
+| GitHub Actions CI & Release Manifest | `CI` and `Build & Publish Docker Images` PASS; private GHCR pull verified on VPS | **VERIFIED** |
+| Release state, manifests, backups & logs | Stored outside Git at `~/rental-deploy/` | **VERIFIED** |
+| Partial/failed snapshot rejection | Previous failed snapshot rejected as non-valid rollback target | **VERIFIED** |
+| Live rollback execution (`scripts/rollback.sh`) | Script implemented and unit-tested; **no live production rollback executed yet** | **TODO** |
+| Database backup automation & staging env | Deferred during MVP per project owner decision | **OUT OF SCOPE (MVP)** |
+
+---
+
+## 2. CI/CD Architecture (`VERIFIED`)
+
+Production builds run on GitHub-hosted Ubuntu runners. `rental-vps` (2 vCPU / 4 GB RAM) performs only authenticated GHCR pull, pre-deploy snapshot backup, `--no-build --no-deps` recreation, healthcheck/smoke tests, and rollback.
 
 ```mermaid
 flowchart LR
     DEV[Local Dev / Feature Branch] -->|PR to dev or main| CI[GitHub Actions: CI<br/>.github/workflows/ci.yml]
-    CI -->|Backend unit tests<br/>Frontend Vite build<br/>Worker syntax<br/>Scripts & Compose check| MERGE[Merge to main<br/>Canonical Repo]
+    CI -->|Backend unit tests<br/>Frontend Vite build<br/>Worker syntax<br/>ShellCheck & Compose| MERGE[Merge to main<br/>Canonical Repo]
     MERGE -->|Push to main or<br/>workflow_dispatch| REL[GitHub Actions: Build & Publish<br/>.github/workflows/release-images.yml]
-    REL -->|Verify exact commit<br/>Build linux/amd64 images| GHCR[(GitHub Container Registry<br/>ghcr.io/owner/rental-*)]
+    REL -->|Verify exact commit<br/>Build linux/amd64 images| GHCR[(Private GHCR<br/>ghcr.io/owner/rental-*)]
     REL -->|After all 3 images succeed| MAN[Atomic Release Manifest<br/>GHCR package + Actions artifact]
     ADMIN[Project Owner<br/>SSH via Google Cloud IAP] -->|Manual CD| VPS[Google Cloud VPS: rental-vps<br/>/opt/Rental-P2P-MVP]
     GHCR -->|docker pull by @sha256 digest| VPS
     MAN -->|Extract release-manifest.json| VPS
 ```
 
-### Security Invariants Preserved (`VERIFIED` on VPS)
-- No GitHub Actions SSH access to VPS; no self-hosted runner on production.
-- No GCP service accounts or IAM keys stored in GitHub.
+### Security Invariants Preserved (`VERIFIED`)
+- Manual CD only via Google Cloud IAP SSH; no GitHub Actions SSH access, no self-hosted runner, no GCP service accounts in GitHub.
 - No production secrets in GitHub Actions, Docker build arguments, image layers, or frontend bundles.
-- All 5 production containers remain internal on `app-network` behind Cloudflare Tunnel `rentalhub-production` with zero host ports published.
-- RabbitMQ (`rabbitmq-data`) and Cloudflared keep their existing VPS runtime images (`pull_policy: missing`).
+- All 5 containers remain internal on `app-network` behind Cloudflare Tunnel `rentalhub-production` with zero host ports published.
+- `rabbitmq` (`rabbitmq-data`) and `cloudflared` use `pull_policy: missing` and are never recreated by `scripts/deploy.sh` or `scripts/rollback.sh`.
 
 ---
 
-## 2. Git Branch Convention
+## 3. Git Branch Convention & Workflows (`VERIFIED`)
 
-- Feature/fix branches → Pull Request into `dev` (triggers `CI`).
-- Release promotion → Pull Request from `dev` into `main` (triggers `CI`).
-- Merge to `main` on the **confirmed canonical repository** → triggers `Build & Publish Docker Images` (`release-images.yml`).
-- Never push production releases directly from forks or unconfirmed mirror repositories.
-
-> **Audit Note (`TODO`):** Local Git remote currently points to `Thinhskyduck/Rental-P2P-MVP`, while recent merge commits reference `quocthinhthan/*`. The project owner must explicitly confirm the canonical GitHub repository and set the repository variable `CANONICAL_REPOSITORY` before the first release run.
-
----
-
-## 3. GitHub Actions Setup (`TODO` by Project Owner)
-
-In the canonical GitHub repository, navigate to **Settings → Secrets and variables → Actions → Variables** and create:
-
-| Variable Name | Required | Example Value | Notes |
-| --- | --- | --- | --- |
-| `CANONICAL_REPOSITORY` | **Yes** | `<owner>/Rental-P2P-MVP` | Hard gate: `release-images.yml` refuses to publish if unset or mismatched. |
-| `PROD_REACT_APP_API_URL` | Optional | `https://rental.thanquocthinh.id.vn/api` | Public URL only (defaults to this value). |
-| `PROD_REACT_APP_SOCKET_URL` | Optional | `https://rental.thanquocthinh.id.vn` | Public URL only (defaults to this value). |
-| `PROD_REACT_APP_EKYC_MIRROR_LIVENESS` | Optional | `false` | Public boolean flag (defaults to `false`). |
-
-**Do NOT add production secrets** (`MONGO_URI`, `JWT_SECRET`, `EKYC_ENCRYPTION_KEY`, `EKYC_HMAC_SECRET`, `CLOUDFLARE_TUNNEL_TOKEN`, `VIETTEL_AI_TOKEN`, `EMAIL_PASS`, etc.) to GitHub Actions Secrets. They remain exclusively in `/opt/Rental-P2P-MVP/.env.prod` on `rental-vps`.
-
-### Workflows Overview (`IMPLEMENTED IN REPO`)
-1. `.github/workflows/ci.yml`:
-   - Triggers on PR to `dev`/`main` and push to `dev`.
-   - Runs isolated backend `npm test` (in-memory mocks, no DB/RabbitMQ/Viettel AI), frontend `npm run build`, worker `node --check worker.js`, shell syntax (`bash -n` + `shellcheck`), YAML validation, and `docker compose config -q`.
-   - Third-party actions are pinned to full 40-char commit SHAs.
-2. `.github/workflows/release-images.yml` (`Build & Publish Docker Images`):
-   - Triggers on push to `main` and manual `workflow_dispatch`.
-   - Verifies canonical repo + `refs/heads/main`, then runs tests/build on the **exact** commit SHA.
-   - Builds `linux/amd64` images with Buildx + GitHub Actions cache and pushes:
-     - `ghcr.io/<canonical-owner-lowercase>/rental-backend:<FULL_SHA>`
-     - `ghcr.io/<canonical-owner-lowercase>/rental-nginx:<FULL_SHA>`
-     - `ghcr.io/<canonical-owner-lowercase>/rental-worker:<FULL_SHA>`
-   - Refuses to overwrite an existing tag if its OCI `revision` label does not match `GITHUB_SHA`.
-   - Only after all 3 images succeed, publishes the atomic release manifest both as an Actions artifact (`release-manifest-<FULL_SHA>`) and as an OCI package `ghcr.io/<canonical-owner-lowercase>/rental-release-manifest:<FULL_SHA>`.
+- Feature/fix branches → PR to `dev` (runs `CI`).
+- Release promotion → PR from `dev` to `main` (runs `CI`).
+- Merge to `main` on the canonical repository (verified via Repository Variable `CANONICAL_REPOSITORY`) → runs `Build & Publish Docker Images` (`.github/workflows/release-images.yml`).
+- Public Vite build variables (`PROD_REACT_APP_API_URL`, `PROD_REACT_APP_SOCKET_URL`, `PROD_REACT_APP_EKYC_MIRROR_LIVENESS`) contain public non-sensitive values only.
+- All third-party Actions in `.github/workflows/{ci,release-images}.yml` are pinned to upstream-verified 40-char commit SHAs.
+- Publishing uses GitHub's built-in `GITHUB_TOKEN` (`contents: read`, `packages: write` only on build/manifest jobs).
 
 ---
 
-## 4. GHCR Package Permissions & Read-Only VPS Credentials (`TODO`)
+## 4. Standard Production Operations (Quick Reference)
 
-- **Publishing from Actions:** Uses GitHub's built-in `GITHUB_TOKEN` with `contents: read` and `packages: write` (no PAT required).
-- **Pulling from VPS (`rental-vps`):**
-  - If GHCR packages are **private** (recommended for MVP), create a **Fine-grained Personal Access Token** (or classic PAT scoped strictly to `read:packages` only) under the canonical owner account:
-    1. GitHub → Settings → Developer settings → Personal access tokens → Tokens (classic) → Generate new token.
-    2. Select **ONLY** `read:packages` (do NOT grant `write:packages`, `repo`, or `delete:packages`).
-    3. Set an expiration date and record a rotation reminder.
-  - On `rental-vps`, log in once as the deployment user (`thinhskyduck`):
-    ```bash
-    read -rsp "GHCR read-only token: " GHCR_RO_TOKEN; echo
-    printf '%s' "$GHCR_RO_TOKEN" | docker login ghcr.io -u <github-username> --password-stdin
-    unset GHCR_RO_TOKEN
-    ```
-  - Ensure each package (`rental-backend`, `rental-nginx`, `rental-worker`, `rental-release-manifest`) is linked to the canonical repository under **Package settings → Manage Actions access**.
-
----
-
-## 5. First-Time Workflow Run & Production Migration (`TODO`)
-
-1. Confirm canonical repository URL on both local and `rental-vps` (`git remote -v`).
-2. Configure `CANONICAL_REPOSITORY` in GitHub Actions Variables.
-3. Push/merge this CI/CD implementation into `dev` (verify `CI` passes), then merge into `main` (verify `Build & Publish Docker Images` passes and produces `release-manifest-<FULL_SHA>`).
-4. On `rental-vps` (via Google Cloud IAP SSH):
-   - Leave the existing untracked `/opt/Rental-P2P-MVP/deploy.sh` untouched until registry deployment is verified.
-   - Pull the repo updates (`git fetch origin && git pull --ff-only origin main`).
-   - Log in to GHCR with the read-only token.
-   - Run pre-flight check (read-only):
-     ```bash
-     cd /opt/Rental-P2P-MVP
-     bash scripts/deploy.sh --check
-     ```
-   - Inspect live status before first migration:
-     ```bash
-     bash scripts/status.sh
-     ```
-   - Deploy the first GHCR release inside `tmux` (so SSH disconnects cannot interrupt it):
-     ```bash
-     tmux new -s deploy
-     cd /opt/Rental-P2P-MVP
-     bash scripts/deploy.sh --owner <canonical-owner-lowercase> --release <FULL_40_CHAR_COMMIT_SHA>
-     ```
-   - `deploy.sh` automatically snapshots the **currently running `c6bb6c1` production runtime** (`b89a29ded3c3`, `b9bdc1a38087`, and current worker) into `~/rental-deploy/backups/<BACKUP_ID>/snapshot.json` and lowercase local tags `rental-rollback-{backend,nginx,worker}:<BACKUP_ID>` before recreating containers. (Note: the pre-existing `rollback-pre-c6bb6c1` tags represent the older release *before* `c6bb6c1`, not the current `c6bb6c1` runtime.)
-
----
-
-## 6. Deploying a New Release
-
+### Check status & release logs
 ```bash
 cd /opt/Rental-P2P-MVP
+bash scripts/status.sh
+ls -lt ~/rental-deploy/logs/
+```
+State and logs live outside Git at `~/rental-deploy/` (`state/active-release.json`, `state/history.jsonl`, `manifests/`, `backups/`, `logs/`, `locks/`).
+
+### Deploy a new release (`VERIFIED`)
+```bash
+cd /opt/Rental-P2P-MVP
+git fetch origin && git pull --ff-only origin main
 bash scripts/deploy.sh --check
+# Run inside tmux so SSH disconnects cannot interrupt deployment
+tmux new -s deploy
+cd /opt/Rental-P2P-MVP
 bash scripts/deploy.sh --release <FULL_40_CHAR_COMMIT_SHA>
 ```
+- `scripts/deploy.sh` verifies `docker-compose.registry.yml` and `nginx/nginx.tunnel.conf` checksums against the release manifest, pulls all 3 digest-pinned images before recreating any container, resolves & post-tag verifies running images (compatible with Docker Engine 29 containerd image store via `scripts/lib/docker_image_resolver.py`), writes an atomic `status: "complete"` snapshot, recreates only changed app services (`--no-build --no-deps`), and records `active-release.json` only after `nginx -t`, internal `/api/items/categories`, zero-published-port check, and public HTTPS checks pass.
+- **Legacy files:** Do **not** use untracked root `/opt/Rental-P2P-MVP/deploy.sh` for normal releases. Keep `docker-compose.prod.yml` only for legacy/emergency recovery.
 
-- Using `nohup` (after reviewing scope):
-  ```bash
-  nohup bash scripts/deploy.sh --release <FULL_40_CHAR_COMMIT_SHA> --yes > ~/rental-deploy/logs/nohup-deploy.out 2>&1 &
-  tail -f ~/rental-deploy/logs/nohup-deploy.out
-  ```
-- Only services whose actual image digest changed are recreated (`--no-build --no-deps`). `rabbitmq` and `cloudflared` are never touched.
-- Active release state is written to `~/rental-deploy/state/active-release.json` **only after** `nginx -t`, internal `/api/items/categories`, zero-published-port check, and public HTTPS checks all pass.
-
----
-
-## 7. Rollback Procedure
-
-List all available rollback targets (GHCR manifests, pre-deploy snapshots, and legacy `rollback-pre-c6bb6c1` tags):
-
+### Rollback procedure (`IMPLEMENTED IN REPO` — live rollback execution `TODO`)
 ```bash
 cd /opt/Rental-P2P-MVP
 bash scripts/rollback.sh --list
+bash scripts/rollback.sh --release <PREVIOUS_FULL_SHA_OR_VALID_BACKUP_ID>
 ```
-
-Roll back to a previous GHCR release, pre-deploy snapshot ID, or legacy pre-GHCR tag:
-
-```bash
-# Example 1: Roll back to a previous GHCR commit SHA
-bash scripts/rollback.sh --release <PREVIOUS_FULL_COMMIT_SHA>
-
-# Example 2: Roll back to the pre-deploy snapshot created right before a failed deploy (e.g. c6bb6c1 runtime)
-bash scripts/rollback.sh --release <BACKUP_ID>
-
-# Example 3: Roll back to older pre-c6bb6c1 legacy local images (only if reverting past c6bb6c1)
-bash scripts/rollback.sh --release rollback-pre-c6bb6c1
-```
-
-### Database Rollback Limitations
-- **Application rollback does NOT roll back MongoDB Atlas data or schema migrations.**
-- `rollback.sh` never modifies MongoDB, Cloudinary, RabbitMQ `rabbitmq-data`, or `.env.prod` secrets (`EKYC_ENCRYPTION_KEY`, `EKYC_HMAC_SECRET`, `JWT_SECRET`).
-- If a release includes a backward-incompatible migration, set `"breakingMigration": true` in the release manifest; `rollback.sh` will refuse automatic rollback and report a blocker so you can execute a manual MongoDB restore/forward-fix first.
+- `scripts/rollback.sh` accepts only complete/valid snapshots (e.g. `20261206T075724Z-pre-ef582f4`), cached GHCR manifests, or legacy local tags (`rollback-pre-c6bb6c1`), and rejects partial/failed snapshots.
+- **Database limitation:** Application rollback does **not** revert MongoDB Atlas data/schema migrations and never modifies `.env.prod` secrets (`EKYC_ENCRYPTION_KEY`, `EKYC_HMAC_SECRET`, `JWT_SECRET`), Cloudinary, or `rabbitmq-data`. If a release flags `"breakingMigration": true`, `rollback.sh` blocks automatic rollback.
 
 ---
 
-## 8. Secret Management
+## 5. GHCR Token Expiration & Rotation
 
-- All runtime secrets live only in `/opt/Rental-P2P-MVP/.env.prod` (`chmod 600`), ignored by `.gitignore` and `.dockerignore`.
-- `deploy.sh` checks that required variable names exist and are non-empty without ever printing their values.
-- `EKYC_ENCRYPTION_KEY` and `EKYC_HMAC_SECRET` must **never** be rotated blindly without a data re-encryption plan, as existing `IdentityProfile` records depend on them.
+VPS pulls from private GHCR packages using a read-only token scoped strictly to `read:packages` (never `write:packages` or `repo`).
 
----
-
-## 9. Build Caching & Optimization (`IMPLEMENTED IN REPO`)
-
-- **GitHub Actions `setup-node` cache:** Caches npm downloads per `package-lock.json` for `backend`, `frontend`, and `notification-worker`.
-- **Docker BuildKit cache mounts:** All three Dockerfiles use `# syntax=docker/dockerfile:1.7` and `RUN --mount=type=cache,target=/root/.npm npm ci ...` to accelerate dependency installation across builds.
-- **GitHub Actions Buildx cache:** `cache-from: type=gha,scope=rental-<svc>` / `cache-to: type=gha,mode=max,scope=rental-<svc>` caches Docker layers per service on GitHub runners.
-- **Shrunk build contexts:** Root `.dockerignore` excludes `frontend/`, `notification-worker/`, `mobile/`, `docs/`, `nginx/`, `scripts/`, backups, and key/env files so `backend/Dockerfile` only sends `backend/` and `swagger.yaml`.
-- **Unchanged business dependencies:** `package-lock.json`, Node.js `24-bookworm-slim`, `nginx:stable-alpine`, and CKEditor were not upgraded or replaced.
+When the token nears expiration or `docker pull` returns `unauthorized` / `denied`:
+1. Generate a new GitHub token with **ONLY `read:packages`** and set a rotation reminder.
+2. Re-authenticate on `rental-vps` as `thinhskyduck`:
+   ```bash
+   read -rsp "GHCR read-only token: " GHCR_RO_TOKEN; echo
+   printf '%s' "$GHCR_RO_TOKEN" | docker login ghcr.io -u <github-username> --password-stdin
+   unset GHCR_RO_TOKEN
+   ```
+3. Revoke the expired/previous token on GitHub after confirming `bash scripts/deploy.sh --check` and image pulls succeed.
 
 ---
 
-## 10. Release Retention & Disk Hygiene
+## 6. Build Caching, Secret Management & Retention
 
-- `deploy.sh` and `rollback.sh` **never** run `docker image prune`, `docker system prune`, or delete volumes automatically.
-- Keep at least the last 3–5 GHCR releases and the pre-migration `rollback-pre-c6bb6c1` tags until the GHCR workflow is fully proven in production.
-- State, manifests, backups, and logs live outside Git at `~/rental-deploy/` (`locks/`, `manifests/`, `backups/`, `state/`, `logs/`).
-- Check disk and container health anytime with:
-  ```bash
-  bash scripts/status.sh
-  ```
+- **Build caching (`VERIFIED`):** GitHub Actions `setup-node` npm cache, BuildKit `--mount=type=cache,target=/root/.npm` in all 3 Dockerfiles, Buildx GHA layer cache (`type=gha`), and tightened `.dockerignore` files excluding `.env*`, keys, backups, `mobile/`, `docs/`, and unrelated workspaces.
+- **Secret management (`VERIFIED`):** Production secrets remain exclusively in `/opt/Rental-P2P-MVP/.env.prod` (`chmod 600`). Never rotate `EKYC_ENCRYPTION_KEY` or `EKYC_HMAC_SECRET` without a re-encryption plan.
+- **Retention:** `deploy.sh` and `rollback.sh` never auto-prune images or volumes. Retain recent GHCR releases and `20261206T075724Z-pre-ef582f4` until manual cleanup is explicitly approved.
 
 ---
 
-## 11. Troubleshooting
+## 7. Migration Incidents & Resolutions (`2026-12-06`)
+
+| Incident | Root Cause | Resolution | Status |
+| --- | --- | --- | --- |
+| **ShellCheck CI failure** | `SC2259` in `scripts/deploy.sh` (`docker image inspect ... \| python3 - <<'PY'` caused heredoc to override piped stdin); `SC2034` unused `TARGET_MANIFEST_USED` in `scripts/rollback.sh`; `SC2076` quoted regex in `=~`. | Replaced pipe+heredoc with `subprocess.run` inside Python; persisted `TARGET_MANIFEST_USED` as `manifestPath` in rollback state/summary; replaced `=~` with `case`. | **VERIFIED (CI PASS)** |
+| **Invalid pinned GitHub Actions SHAs** | `docker/setup-buildx-action`, `docker/login-action`, and `docker/build-push-action` SHAs in `release-images.yml` returned 404 on upstream repos during commit `89284d7`. | Audited all `uses:` refs via `git ls-remote --tags` + upstream `action.yml` HTTP 200 verification; pinned `setup-buildx-action@8d2750c...` (`v3.12.0`), `login-action@c94ce9f...` (`v3.7.0`), `build-push-action@10e90e3...` (`v6.19.2`). | **VERIFIED (Release PASS)** |
+| **Containerd running-image backup failure** | On Docker Engine 29.10.0 (`containerd` snapshotter), `docker tag` on Worker container `.Image` (`sha256:fe1ee267...`) failed with `No such image` because the local image was indexed by OCI index ID (`sha256:1d541df2...`) with platform manifest `sha256:62ec1144...`. | Added `scripts/lib/docker_image_resolver.py` (verifies candidate local refs against full platform manifest digest without blindly falling back to `:latest`/`Config.Image`), added post-tag verification, atomic complete `snapshot.json`, partial snapshot rejection in `rollback.sh`, and 8 regression tests (`scripts/tests/test_docker_image_resolver.py`). | **VERIFIED on VPS (`ef582f4`)** |
+
+---
+
+## 8. Troubleshooting
 
 | Symptom | Check | Action |
 | --- | --- | --- |
-| `release-images.yml` fails in `verify-gate` | Missing or mismatched `CANONICAL_REPOSITORY` variable | Set `CANONICAL_REPOSITORY` in GitHub Repo Variables to exact `owner/repo` and re-run on `main`. |
-| `deploy.sh` fails pulling from GHCR | Docker login expired or package private without `read:packages` | Re-run `docker login ghcr.io` with a read-only token and verify package access. |
-| `deploy.sh` fails healthcheck after recreate | `docker logs --tail 100 rental_p2p_backend` | Run the printed `bash scripts/rollback.sh --release <BACKUP_ID>` command immediately. |
-| `deploy.sh` reports lock held | `cat ~/rental-deploy/locks/deploy.lock` | Wait for active deploy to finish; verify no running `deploy.sh` process before investigating. |
-| SSH disconnects during deploy | Run inside `tmux` or `nohup` | Reconnect via IAP SSH and run `tmux attach -t deploy` or inspect `~/rental-deploy/logs/`. |
+| `release-images.yml` fails in `verify-gate` | `CANONICAL_REPOSITORY` variable or branch | Confirm `CANONICAL_REPOSITORY` matches `owner/repo` and run on `main`. |
+| `deploy.sh` fails pulling from GHCR | Token expiration / `read:packages` scope | Re-run `docker login ghcr.io` with a valid read-only token (Section 5). |
+| `deploy.sh` fails config parity check | VPS files behind target release commit | Run `git fetch origin && git pull --ff-only origin main` (or checkout target commit's Compose/Nginx files). |
+| `deploy.sh` fails healthcheck after recreate | `docker logs --tail 100 rental_p2p_backend` & `~/rental-deploy/logs/` | Execute `bash scripts/rollback.sh --release <BACKUP_ID>` printed by the script. |
+| `deploy.sh` reports lock held | `cat ~/rental-deploy/locks/deploy.lock` | Wait for active deploy to complete before taking action. |
