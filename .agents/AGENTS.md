@@ -75,7 +75,7 @@ Mounted backend API groups in `server.js`:
 
 ### Local Scripts
 
-- Usual local startup on Windows: run `.\start-all.ps1` from repo root to launch backend, frontend, and notification worker. Production runs on Docker via `docker-compose.prod.yml` + `nginx/nginx.tunnel.conf` (see `docs/INFRASTRUCTURE.md`).
+- Usual local startup on Windows: run `.\start-all.ps1` from repo root to launch backend, frontend, and notification worker. Production runs on Docker behind Cloudflare Tunnel (`docker-compose.prod.yml` currently on VPS; registry-based `docker-compose.registry.yml`, `.github/workflows/{ci,release-images}.yml`, and `scripts/{deploy,rollback,status}.sh` are implemented in repo — see `docs/INFRASTRUCTURE.md` and `docs/DEPLOYMENT.md`).
 - Backend and worker load root `.env` (`MONGO_URI`, `JWT_SECRET`; connects RabbitMQ when `RABBITMQ_ENABLED=true`).
 - Backend only (`backend/`): `npm run dev` (nodemon) or `npm start` (`node server.js`).
 - Frontend only (`frontend/`): `npm start` or `npm run dev` runs Vite (`FRONTEND_PORT || 3000`); `npm run build` outputs to `build/`.

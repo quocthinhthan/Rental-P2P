@@ -1,0 +1,140 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - dev
+      - main
+  push:
+    branches:
+      - dev
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  backend-test:
+    name: Backend Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install backend dependencies
+        run: npm ci
+
+      - name: Run isolated backend tests
+        env:
+          NODE_ENV: test
+        run: npm test
+
+  frontend-build:
+    name: Frontend Build Verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build production bundle
+        env:
+          REACT_APP_API_URL: https://rental.thanquocthinh.id.vn/api
+          REACT_APP_SOCKET_URL: https://rental.thanquocthinh.id.vn
+          REACT_APP_EKYC_MIRROR_LIVENESS: "false"
+        run: npm run build
+
+  worker-check:
+    name: Notification Worker Syntax & Dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: notification-worker
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: notification-worker/package-lock.json
+
+      - name: Install worker production dependencies
+        run: npm ci --omit=dev
+
+      - name: Check worker entrypoint syntax
+        run: node --check worker.js
+
+  ops-validate:
+    name: Validate Workflows, Scripts & Compose
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+
+      - name: Validate shell script syntax
+        run: |
+          for script in scripts/deploy.sh scripts/rollback.sh scripts/status.sh; do
+            echo "Checking syntax: $script"
+            bash -n "$script"
+          done
+          if command -v shellcheck >/dev/null 2>&1; then
+            shellcheck -S warning scripts/deploy.sh scripts/rollback.sh scripts/status.sh
+          fi
+
+      - name: Validate YAML files
+        run: |
+          python3 - <<'PY'
+          import pathlib, yaml
+
+          files = [
+              pathlib.Path('.github/workflows/ci.yml'),
+              pathlib.Path('.github/workflows/release-images.yml'),
+              pathlib.Path('docker-compose.prod.yml'),
+              pathlib.Path('docker-compose.registry.yml'),
+          ]
+          for path in files:
+              with path.open('r', encoding='utf-8') as f:
+                  yaml.safe_load(f)
+              print(f"YAML OK: {path}")
+          PY
+
+      - name: Validate Docker Compose configurations (no secrets)
+        run: |
+          docker compose -f docker-compose.prod.yml --env-file .env.prod.example config -q
+          NGINX_IMAGE_REF="ghcr.io/example/rental-nginx@sha256:0000000000000000000000000000000000000000000000000000000000000000" \
+          BACKEND_IMAGE_REF="ghcr.io/example/rental-backend@sha256:0000000000000000000000000000000000000000000000000000000000000000" \
+          WORKER_IMAGE_REF="ghcr.io/example/rental-worker@sha256:0000000000000000000000000000000000000000000000000000000000000000" \
+          docker compose -f docker-compose.registry.yml --env-file .env.prod.example config -q
+          echo "Compose configs OK"

@@ -1,0 +1,623 @@
+name: Build & Publish Docker Images
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      allow_reuse_existing:
+        description: "Reuse already-published matching SHA tags without overwriting"
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: release-images-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY: ghcr.io
+  TARGET_PLATFORM: linux/amd64
+
+jobs:
+  verify-gate:
+    name: Verify Canonical Repo & Branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      canonical_repository: ${{ steps.gate.outputs.canonical_repository }}
+      image_owner: ${{ steps.gate.outputs.image_owner }}
+      commit_sha: ${{ steps.gate.outputs.commit_sha }}
+      built_at: ${{ steps.gate.outputs.built_at }}
+      react_app_api_url: ${{ steps.gate.outputs.react_app_api_url }}
+      react_app_socket_url: ${{ steps.gate.outputs.react_app_socket_url }}
+      react_app_ekyc_mirror_liveness: ${{ steps.gate.outputs.react_app_ekyc_mirror_liveness }}
+    steps:
+      - name: Enforce canonical repository and main branch
+        id: gate
+        env:
+          CANONICAL_REPOSITORY: ${{ vars.CANONICAL_REPOSITORY }}
+          CURRENT_REPOSITORY: ${{ github.repository }}
+          CURRENT_REF: ${{ github.ref }}
+          COMMIT_SHA: ${{ github.sha }}
+          PROD_REACT_APP_API_URL: ${{ vars.PROD_REACT_APP_API_URL }}
+          PROD_REACT_APP_SOCKET_URL: ${{ vars.PROD_REACT_APP_SOCKET_URL }}
+          PROD_REACT_APP_EKYC_MIRROR_LIVENESS: ${{ vars.PROD_REACT_APP_EKYC_MIRROR_LIVENESS }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${CANONICAL_REPOSITORY}" ]; then
+            echo "::error::Repository variable CANONICAL_REPOSITORY is not set. Configure Settings -> Secrets and variables -> Actions -> Variables -> CANONICAL_REPOSITORY (e.g. owner/Rental-P2P-MVP) before publishing production images."
+            exit 1
+          fi
+
+          canonical_lc="$(printf '%s' "${CANONICAL_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          current_lc="$(printf '%s' "${CURRENT_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+
+          if [ "${current_lc}" != "${canonical_lc}" ]; then
+            echo "::error::Refusing to publish from non-canonical repository '${CURRENT_REPOSITORY}'. Expected '${CANONICAL_REPOSITORY}'."
+            exit 1
+          fi
+
+          if [ "${CURRENT_REF}" != "refs/heads/main" ]; then
+            echo "::error::Refusing to publish production images from ref '${CURRENT_REF}'. Only 'refs/heads/main' is permitted."
+            exit 1
+          fi
+
+          image_owner="${canonical_lc%%/*}"
+          built_at="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+
+          api_url="${PROD_REACT_APP_API_URL:-https://rental.thanquocthinh.id.vn/api}"
+          socket_url="${PROD_REACT_APP_SOCKET_URL:-https://rental.thanquocthinh.id.vn}"
+          mirror_liveness="${PROD_REACT_APP_EKYC_MIRROR_LIVENESS:-false}"
+
+          {
+            echo "canonical_repository=${CANONICAL_REPOSITORY}"
+            echo "image_owner=${image_owner}"
+            echo "commit_sha=${COMMIT_SHA}"
+            echo "built_at=${built_at}"
+            echo "react_app_api_url=${api_url}"
+            echo "react_app_socket_url=${socket_url}"
+            echo "react_app_ekyc_mirror_liveness=${mirror_liveness}"
+          } >> "${GITHUB_OUTPUT}"
+
+  verify-commit:
+    name: Verify Exact Commit Tests & Build
+    needs: verify-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout exact commit
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          ref: ${{ needs.verify-gate.outputs.commit_sha }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+            notification-worker/package-lock.json
+
+      - name: Run isolated backend tests
+        working-directory: backend
+        env:
+          NODE_ENV: test
+        run: |
+          npm ci
+          npm test
+
+      - name: Verify notification worker syntax
+        working-directory: notification-worker
+        run: |
+          npm ci --omit=dev
+          node --check worker.js
+
+      - name: Verify frontend build
+        working-directory: frontend
+        env:
+          REACT_APP_API_URL: ${{ needs.verify-gate.outputs.react_app_api_url }}
+          REACT_APP_SOCKET_URL: ${{ needs.verify-gate.outputs.react_app_socket_url }}
+          REACT_APP_EKYC_MIRROR_LIVENESS: ${{ needs.verify-gate.outputs.react_app_ekyc_mirror_liveness }}
+        run: |
+          npm ci
+          npm run build
+
+      - name: Verify ops scripts and Compose syntax
+        run: |
+          for script in scripts/deploy.sh scripts/rollback.sh scripts/status.sh; do
+            echo "Checking syntax: ${script}"
+            bash -n "${script}"
+          done
+          NGINX_IMAGE_REF="ghcr.io/example/rental-nginx@sha256:0000000000000000000000000000000000000000000000000000000000000000" \
+          BACKEND_IMAGE_REF="ghcr.io/example/rental-backend@sha256:0000000000000000000000000000000000000000000000000000000000000000" \
+          WORKER_IMAGE_REF="ghcr.io/example/rental-worker@sha256:0000000000000000000000000000000000000000000000000000000000000000" \
+          docker compose -f docker-compose.registry.yml --env-file .env.prod.example config -q
+
+  build-backend:
+    name: Build & Push Backend Image
+    needs: [verify-gate, verify-commit]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+      tag: ${{ steps.meta.outputs.tag }}
+      digest: ${{ steps.resolve.outputs.digest }}
+    steps:
+      - name: Checkout exact commit
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          ref: ${{ needs.verify-gate.outputs.commit_sha }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@b5ca514318bd6ebc0fb2af1b933ec20883bb3720 # v3.10.0
+
+      - name: Log in to GHCR
+        uses: docker/login-action@9780b26449df9f1b04f9936904631ecd92aef1b2 # v3.3.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check existing release tag immutability
+        id: meta
+        env:
+          IMAGE_REPO: ${{ env.REGISTRY }}/${{ needs.verify-gate.outputs.image_owner }}/rental-backend
+          COMMIT_SHA: ${{ needs.verify-gate.outputs.commit_sha }}
+          ALLOW_REUSE: ${{ inputs.allow_reuse_existing || 'true' }}
+        run: |
+          set -euo pipefail
+          IMAGE_TAG="${IMAGE_REPO}:${COMMIT_SHA}"
+          echo "image=${IMAGE_REPO}" >> "${GITHUB_OUTPUT}"
+          echo "tag=${COMMIT_SHA}" >> "${GITHUB_OUTPUT}"
+
+          if INSPECT_OUT="$(docker buildx imagetools inspect "${IMAGE_TAG}" 2>/dev/null)"; then
+            EXISTING_DIGEST="$(printf '%s\n' "${INSPECT_OUT}" | awk '/^Digest:/ {print $2; exit}')"
+            if [ -z "${EXISTING_DIGEST}" ]; then
+              echo "::error::Existing tag ${IMAGE_TAG} could not be verified. Refusing to overwrite."
+              exit 1
+            fi
+            # Pull and verify platform + OCI revision label; never overwrite an existing release tag
+            docker pull --platform "${TARGET_PLATFORM}" "${IMAGE_REPO}@${EXISTING_DIGEST}" >/dev/null
+            EXISTING_REV="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "${IMAGE_REPO}@${EXISTING_DIGEST}")"
+            EXISTING_PLAT="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "${IMAGE_REPO}@${EXISTING_DIGEST}")"
+            if [ "${EXISTING_REV}" != "${COMMIT_SHA}" ] || [ "${EXISTING_PLAT}" != "${TARGET_PLATFORM}" ]; then
+              echo "::error::Tag ${IMAGE_TAG} already exists with mismatched revision/platform ('${EXISTING_REV}', '${EXISTING_PLAT}'). Refusing to overwrite."
+              exit 1
+            fi
+            if [ "${ALLOW_REUSE}" != "true" ]; then
+              echo "::error::Tag ${IMAGE_TAG} already exists and allow_reuse_existing is false. Refusing to overwrite."
+              exit 1
+            fi
+            echo "Reusing immutable existing image ${IMAGE_REPO}@${EXISTING_DIGEST}"
+            echo "exists=true" >> "${GITHUB_OUTPUT}"
+            echo "existing_digest=${EXISTING_DIGEST}" >> "${GITHUB_OUTPUT}"
+          else
+            echo "exists=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Build and push backend image
+        id: push
+        if: steps.meta.outputs.exists != 'true'
+        uses: docker/build-push-action@ca87b5924cead485cf8286a11bf7baf6f13e73b0 # v6.15.0
+        with:
+          context: .
+          file: backend/Dockerfile
+          platforms: ${{ env.TARGET_PLATFORM }}
+          push: true
+          provenance: false
+          sbom: false
+          tags: ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ needs.verify-gate.outputs.canonical_repository }}
+            org.opencontainers.image.revision=${{ needs.verify-gate.outputs.commit_sha }}
+            org.opencontainers.image.version=${{ needs.verify-gate.outputs.commit_sha }}
+            org.opencontainers.image.created=${{ needs.verify-gate.outputs.built_at }}
+            org.opencontainers.image.title=rental-backend
+          cache-from: type=gha,scope=rental-backend
+          cache-to: type=gha,mode=max,scope=rental-backend
+
+      - name: Record immutable digest
+        id: resolve
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.meta.outputs.exists }}" = "true" ]; then
+            DIGEST="${{ steps.meta.outputs.existing_digest }}"
+          else
+            DIGEST="${{ steps.push.outputs.digest }}"
+          fi
+          if [ -z "${DIGEST}" ]; then
+            echo "::error::Failed to capture immutable digest for backend image."
+            exit 1
+          fi
+          echo "digest=${DIGEST}" >> "${GITHUB_OUTPUT}"
+
+  build-nginx:
+    name: Build & Push Nginx/Frontend Image
+    needs: [verify-gate, verify-commit]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+      tag: ${{ steps.meta.outputs.tag }}
+      digest: ${{ steps.resolve.outputs.digest }}
+    steps:
+      - name: Checkout exact commit
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          ref: ${{ needs.verify-gate.outputs.commit_sha }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@b5ca514318bd6ebc0fb2af1b933ec20883bb3720 # v3.10.0
+
+      - name: Log in to GHCR
+        uses: docker/login-action@9780b26449df9f1b04f9936904631ecd92aef1b2 # v3.3.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check existing release tag immutability
+        id: meta
+        env:
+          IMAGE_REPO: ${{ env.REGISTRY }}/${{ needs.verify-gate.outputs.image_owner }}/rental-nginx
+          COMMIT_SHA: ${{ needs.verify-gate.outputs.commit_sha }}
+          ALLOW_REUSE: ${{ inputs.allow_reuse_existing || 'true' }}
+        run: |
+          set -euo pipefail
+          IMAGE_TAG="${IMAGE_REPO}:${COMMIT_SHA}"
+          echo "image=${IMAGE_REPO}" >> "${GITHUB_OUTPUT}"
+          echo "tag=${COMMIT_SHA}" >> "${GITHUB_OUTPUT}"
+
+          if INSPECT_OUT="$(docker buildx imagetools inspect "${IMAGE_TAG}" 2>/dev/null)"; then
+            EXISTING_DIGEST="$(printf '%s\n' "${INSPECT_OUT}" | awk '/^Digest:/ {print $2; exit}')"
+            if [ -z "${EXISTING_DIGEST}" ]; then
+              echo "::error::Existing tag ${IMAGE_TAG} could not be verified. Refusing to overwrite."
+              exit 1
+            fi
+            docker pull --platform "${TARGET_PLATFORM}" "${IMAGE_REPO}@${EXISTING_DIGEST}" >/dev/null
+            EXISTING_REV="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "${IMAGE_REPO}@${EXISTING_DIGEST}")"
+            EXISTING_PLAT="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "${IMAGE_REPO}@${EXISTING_DIGEST}")"
+            if [ "${EXISTING_REV}" != "${COMMIT_SHA}" ] || [ "${EXISTING_PLAT}" != "${TARGET_PLATFORM}" ]; then
+              echo "::error::Tag ${IMAGE_TAG} already exists with mismatched revision/platform ('${EXISTING_REV}', '${EXISTING_PLAT}'). Refusing to overwrite."
+              exit 1
+            fi
+            if [ "${ALLOW_REUSE}" != "true" ]; then
+              echo "::error::Tag ${IMAGE_TAG} already exists and allow_reuse_existing is false. Refusing to overwrite."
+              exit 1
+            fi
+            echo "Reusing immutable existing image ${IMAGE_REPO}@${EXISTING_DIGEST}"
+            echo "exists=true" >> "${GITHUB_OUTPUT}"
+            echo "existing_digest=${EXISTING_DIGEST}" >> "${GITHUB_OUTPUT}"
+          else
+            echo "exists=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Build and push nginx/frontend image
+        id: push
+        if: steps.meta.outputs.exists != 'true'
+        uses: docker/build-push-action@ca87b5924cead485cf8286a11bf7baf6f13e73b0 # v6.15.0
+        with:
+          context: ./frontend
+          file: frontend/Dockerfile
+          platforms: ${{ env.TARGET_PLATFORM }}
+          push: true
+          provenance: false
+          sbom: false
+          build-args: |
+            REACT_APP_API_URL=${{ needs.verify-gate.outputs.react_app_api_url }}
+            REACT_APP_SOCKET_URL=${{ needs.verify-gate.outputs.react_app_socket_url }}
+            REACT_APP_EKYC_MIRROR_LIVENESS=${{ needs.verify-gate.outputs.react_app_ekyc_mirror_liveness }}
+          tags: ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ needs.verify-gate.outputs.canonical_repository }}
+            org.opencontainers.image.revision=${{ needs.verify-gate.outputs.commit_sha }}
+            org.opencontainers.image.version=${{ needs.verify-gate.outputs.commit_sha }}
+            org.opencontainers.image.created=${{ needs.verify-gate.outputs.built_at }}
+            org.opencontainers.image.title=rental-nginx
+          cache-from: type=gha,scope=rental-nginx
+          cache-to: type=gha,mode=max,scope=rental-nginx
+
+      - name: Record immutable digest
+        id: resolve
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.meta.outputs.exists }}" = "true" ]; then
+            DIGEST="${{ steps.meta.outputs.existing_digest }}"
+          else
+            DIGEST="${{ steps.push.outputs.digest }}"
+          fi
+          if [ -z "${DIGEST}" ]; then
+            echo "::error::Failed to capture immutable digest for nginx image."
+            exit 1
+          fi
+          echo "digest=${DIGEST}" >> "${GITHUB_OUTPUT}"
+
+  build-worker:
+    name: Build & Push Notification Worker Image
+    needs: [verify-gate, verify-commit]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+      tag: ${{ steps.meta.outputs.tag }}
+      digest: ${{ steps.resolve.outputs.digest }}
+    steps:
+      - name: Checkout exact commit
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          ref: ${{ needs.verify-gate.outputs.commit_sha }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@b5ca514318bd6ebc0fb2af1b933ec20883bb3720 # v3.10.0
+
+      - name: Log in to GHCR
+        uses: docker/login-action@9780b26449df9f1b04f9936904631ecd92aef1b2 # v3.3.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check existing release tag immutability
+        id: meta
+        env:
+          IMAGE_REPO: ${{ env.REGISTRY }}/${{ needs.verify-gate.outputs.image_owner }}/rental-worker
+          COMMIT_SHA: ${{ needs.verify-gate.outputs.commit_sha }}
+          ALLOW_REUSE: ${{ inputs.allow_reuse_existing || 'true' }}
+        run: |
+          set -euo pipefail
+          IMAGE_TAG="${IMAGE_REPO}:${COMMIT_SHA}"
+          echo "image=${IMAGE_REPO}" >> "${GITHUB_OUTPUT}"
+          echo "tag=${COMMIT_SHA}" >> "${GITHUB_OUTPUT}"
+
+          if INSPECT_OUT="$(docker buildx imagetools inspect "${IMAGE_TAG}" 2>/dev/null)"; then
+            EXISTING_DIGEST="$(printf '%s\n' "${INSPECT_OUT}" | awk '/^Digest:/ {print $2; exit}')"
+            if [ -z "${EXISTING_DIGEST}" ]; then
+              echo "::error::Existing tag ${IMAGE_TAG} could not be verified. Refusing to overwrite."
+              exit 1
+            fi
+            docker pull --platform "${TARGET_PLATFORM}" "${IMAGE_REPO}@${EXISTING_DIGEST}" >/dev/null
+            EXISTING_REV="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "${IMAGE_REPO}@${EXISTING_DIGEST}")"
+            EXISTING_PLAT="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "${IMAGE_REPO}@${EXISTING_DIGEST}")"
+            if [ "${EXISTING_REV}" != "${COMMIT_SHA}" ] || [ "${EXISTING_PLAT}" != "${TARGET_PLATFORM}" ]; then
+              echo "::error::Tag ${IMAGE_TAG} already exists with mismatched revision/platform ('${EXISTING_REV}', '${EXISTING_PLAT}'). Refusing to overwrite."
+              exit 1
+            fi
+            if [ "${ALLOW_REUSE}" != "true" ]; then
+              echo "::error::Tag ${IMAGE_TAG} already exists and allow_reuse_existing is false. Refusing to overwrite."
+              exit 1
+            fi
+            echo "Reusing immutable existing image ${IMAGE_REPO}@${EXISTING_DIGEST}"
+            echo "exists=true" >> "${GITHUB_OUTPUT}"
+            echo "existing_digest=${EXISTING_DIGEST}" >> "${GITHUB_OUTPUT}"
+          else
+            echo "exists=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Build and push worker image
+        id: push
+        if: steps.meta.outputs.exists != 'true'
+        uses: docker/build-push-action@ca87b5924cead485cf8286a11bf7baf6f13e73b0 # v6.15.0
+        with:
+          context: ./notification-worker
+          file: notification-worker/Dockerfile
+          platforms: ${{ env.TARGET_PLATFORM }}
+          push: true
+          provenance: false
+          sbom: false
+          tags: ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ needs.verify-gate.outputs.canonical_repository }}
+            org.opencontainers.image.revision=${{ needs.verify-gate.outputs.commit_sha }}
+            org.opencontainers.image.version=${{ needs.verify-gate.outputs.commit_sha }}
+            org.opencontainers.image.created=${{ needs.verify-gate.outputs.built_at }}
+            org.opencontainers.image.title=rental-worker
+          cache-from: type=gha,scope=rental-worker
+          cache-to: type=gha,mode=max,scope=rental-worker
+
+      - name: Record immutable digest
+        id: resolve
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.meta.outputs.exists }}" = "true" ]; then
+            DIGEST="${{ steps.meta.outputs.existing_digest }}"
+          else
+            DIGEST="${{ steps.push.outputs.digest }}"
+          fi
+          if [ -z "${DIGEST}" ]; then
+            echo "::error::Failed to capture immutable digest for worker image."
+            exit 1
+          fi
+          echo "digest=${DIGEST}" >> "${GITHUB_OUTPUT}"
+
+  publish-manifest:
+    name: Publish Atomic Release Manifest
+    needs: [verify-gate, build-backend, build-nginx, build-worker]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout exact commit for config checksums
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          ref: ${{ needs.verify-gate.outputs.commit_sha }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@b5ca514318bd6ebc0fb2af1b933ec20883bb3720 # v3.10.0
+
+      - name: Log in to GHCR
+        uses: docker/login-action@9780b26449df9f1b04f9936904631ecd92aef1b2 # v3.3.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Generate release manifest JSON
+        env:
+          CANONICAL_REPOSITORY: ${{ needs.verify-gate.outputs.canonical_repository }}
+          IMAGE_OWNER: ${{ needs.verify-gate.outputs.image_owner }}
+          COMMIT_SHA: ${{ needs.verify-gate.outputs.commit_sha }}
+          BUILT_AT: ${{ needs.verify-gate.outputs.built_at }}
+          BACKEND_IMAGE: ${{ needs.build-backend.outputs.image }}
+          BACKEND_DIGEST: ${{ needs.build-backend.outputs.digest }}
+          NGINX_IMAGE: ${{ needs.build-nginx.outputs.image }}
+          NGINX_DIGEST: ${{ needs.build-nginx.outputs.digest }}
+          WORKER_IMAGE: ${{ needs.build-worker.outputs.image }}
+          WORKER_DIGEST: ${{ needs.build-worker.outputs.digest }}
+          REACT_APP_API_URL: ${{ needs.verify-gate.outputs.react_app_api_url }}
+          REACT_APP_SOCKET_URL: ${{ needs.verify-gate.outputs.react_app_socket_url }}
+          REACT_APP_EKYC_MIRROR_LIVENESS: ${{ needs.verify-gate.outputs.react_app_ekyc_mirror_liveness }}
+          WORKFLOW_RUN_ID: ${{ github.run_id }}
+          WORKFLOW_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-manifest-ctx
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib
+
+          def sha256_file(path_str):
+              return hashlib.sha256(pathlib.Path(path_str).read_bytes()).hexdigest()
+
+          sha = os.environ["COMMIT_SHA"]
+          manifest = {
+              "schemaVersion": 1,
+              "status": "complete",
+              "repository": os.environ["CANONICAL_REPOSITORY"],
+              "branch": "main",
+              "commitSha": sha,
+              "architecture": os.environ["TARGET_PLATFORM"],
+              "builtAt": os.environ["BUILT_AT"],
+              "workflowRunId": os.environ["WORKFLOW_RUN_ID"],
+              "workflowRunUrl": os.environ["WORKFLOW_RUN_URL"],
+              "breakingMigration": False,
+              "configChecksums": {
+                  "docker-compose.registry.yml": sha256_file("docker-compose.registry.yml"),
+                  "nginx/nginx.tunnel.conf": sha256_file("nginx/nginx.tunnel.conf"),
+              },
+              "frontendBuildArgs": {
+                  "REACT_APP_API_URL": os.environ["REACT_APP_API_URL"],
+                  "REACT_APP_SOCKET_URL": os.environ["REACT_APP_SOCKET_URL"],
+                  "REACT_APP_EKYC_MIRROR_LIVENESS": os.environ["REACT_APP_EKYC_MIRROR_LIVENESS"],
+              },
+              "images": {
+                  "backend": {
+                      "repository": os.environ["BACKEND_IMAGE"],
+                      "tag": sha,
+                      "digest": os.environ["BACKEND_DIGEST"],
+                      "reference": f'{os.environ["BACKEND_IMAGE"]}@{os.environ["BACKEND_DIGEST"]}',
+                  },
+                  "nginx": {
+                      "repository": os.environ["NGINX_IMAGE"],
+                      "tag": sha,
+                      "digest": os.environ["NGINX_DIGEST"],
+                      "reference": f'{os.environ["NGINX_IMAGE"]}@{os.environ["NGINX_DIGEST"]}',
+                  },
+                  "worker": {
+                      "repository": os.environ["WORKER_IMAGE"],
+                      "tag": sha,
+                      "digest": os.environ["WORKER_DIGEST"],
+                      "reference": f'{os.environ["WORKER_IMAGE"]}@{os.environ["WORKER_DIGEST"]}',
+                  },
+              },
+              "infrastructureImagesManagedOutsideCi": ["rabbitmq", "cloudflared"],
+          }
+          out_path = pathlib.Path("release-manifest-ctx/release-manifest.json")
+          out_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          print(out_path.read_text(encoding="utf-8"))
+          PY
+
+          cat <<'EOF' > release-manifest-ctx/Dockerfile
+          FROM scratch
+          COPY release-manifest.json /release-manifest.json
+          EOF
+
+      - name: Upload release manifest artifact
+        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808 # v4.4.0
+        with:
+          name: release-manifest-${{ needs.verify-gate.outputs.commit_sha }}
+          path: release-manifest-ctx/release-manifest.json
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Publish release manifest package to GHCR
+        env:
+          MANIFEST_IMAGE: ${{ env.REGISTRY }}/${{ needs.verify-gate.outputs.image_owner }}/rental-release-manifest
+          COMMIT_SHA: ${{ needs.verify-gate.outputs.commit_sha }}
+          ALLOW_REUSE: ${{ inputs.allow_reuse_existing || 'true' }}
+        run: |
+          set -euo pipefail
+          MANIFEST_TAG="${MANIFEST_IMAGE}:${COMMIT_SHA}"
+          if docker buildx imagetools inspect "${MANIFEST_TAG}" >/dev/null 2>&1; then
+            docker pull --platform "${TARGET_PLATFORM}" "${MANIFEST_TAG}" >/dev/null
+            TMP_CID="$(docker create --platform "${TARGET_PLATFORM}" "${MANIFEST_TAG}" /noop 2>/dev/null || docker create "${MANIFEST_TAG}")"
+            docker cp "${TMP_CID}:/release-manifest.json" existing-manifest.json
+            docker rm -f "${TMP_CID}" >/dev/null 2>&1 || true
+            python3 - existing-manifest.json release-manifest-ctx/release-manifest.json <<'PY'
+          import json, sys
+          existing = json.load(open(sys.argv[1], encoding="utf-8"))
+          current = json.load(open(sys.argv[2], encoding="utf-8"))
+          for svc in ("backend", "nginx", "worker"):
+              e_dig = ((existing.get("images") or {}).get(svc) or {}).get("digest")
+              c_dig = ((current.get("images") or {}).get(svc) or {}).get("digest")
+              if e_dig != c_dig:
+                  print(f"::error::Existing release manifest digest mismatch for {svc}: existing={e_dig} vs current={c_dig}. Refusing to overwrite.", file=sys.stderr)
+                  sys.exit(1)
+          print("Existing release manifest matches all image digests.")
+          PY
+            if [ "${ALLOW_REUSE}" = "true" ]; then
+              echo "Release manifest package ${MANIFEST_TAG} already exists with matching digests; reusing without overwrite."
+              exit 0
+            else
+              echo "::error::Release manifest package ${MANIFEST_TAG} already exists and allow_reuse_existing is false."
+              exit 1
+            fi
+          fi
+
+          docker buildx build \
+            --platform "${TARGET_PLATFORM}" \
+            --push \
+            --provenance=false \
+            --sbom=false \
+            --label "org.opencontainers.image.source=https://github.com/${{ needs.verify-gate.outputs.canonical_repository }}" \
+            --label "org.opencontainers.image.revision=${COMMIT_SHA}" \
+            --label "org.opencontainers.image.version=${COMMIT_SHA}" \
+            --label "org.opencontainers.image.created=${{ needs.verify-gate.outputs.built_at }}" \
+            --label "org.opencontainers.image.title=rental-release-manifest" \
+            -t "${MANIFEST_TAG}" \
+            release-manifest-ctx
+
+      - name: Write job summary
+        run: |
+          {
+            echo "## Release Published: \`${{ needs.verify-gate.outputs.commit_sha }}\`"
+            echo ""
+            echo "| Service | Immutable Reference |"
+            echo "| --- | --- |"
+            echo "| backend | \`${{ needs.build-backend.outputs.image }}@${{ needs.build-backend.outputs.digest }}\` |"
+            echo "| nginx | \`${{ needs.build-nginx.outputs.image }}@${{ needs.build-nginx.outputs.digest }}\` |"
+            echo "| worker | \`${{ needs.build-worker.outputs.image }}@${{ needs.build-worker.outputs.digest }}\` |"
+            echo "| manifest | \`${{ env.REGISTRY }}/${{ needs.verify-gate.outputs.image_owner }}/rental-release-manifest:${{ needs.verify-gate.outputs.commit_sha }}\` |"
+            echo ""
+            echo "### Manual VPS Deployment"
+            echo "\`\`\`bash"
+            echo "bash scripts/deploy.sh --release ${{ needs.verify-gate.outputs.commit_sha }}"
+            echo "\`\`\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
