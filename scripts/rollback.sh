@@ -359,6 +359,9 @@ main() {
   echo "================ ROLLBACK SCOPE ================"
   echo "  Compose project : ${project}"
   echo "  Target release  : ${TARGET_RELEASE} (${TARGET_KIND})"
+  if [ -n "${TARGET_MANIFEST_USED}" ]; then
+    echo "  Manifest file   : ${TARGET_MANIFEST_USED}"
+  fi
   echo "  Backend image   : ${TARGET_BACKEND_REF}"
   echo "  Nginx image     : ${TARGET_NGINX_REF}"
   echo "  Worker image    : ${TARGET_WORKER_REF}"
@@ -393,9 +396,9 @@ main() {
 
   verify_after_rollback
 
-  python3 - "${ACTIVE_RELEASE_FILE}" "${HISTORY_FILE}" "${TARGET_RELEASE}" "${TARGET_KIND}" "${project}" "${TARGET_BACKEND_REF}" "${TARGET_NGINX_REF}" "${TARGET_WORKER_REF}" <<'PY'
+  python3 - "${ACTIVE_RELEASE_FILE}" "${HISTORY_FILE}" "${TARGET_RELEASE}" "${TARGET_KIND}" "${project}" "${TARGET_BACKEND_REF}" "${TARGET_NGINX_REF}" "${TARGET_WORKER_REF}" "${TARGET_MANIFEST_USED}" <<'PY'
 import datetime, json, pathlib, sys
-active_path, history_path, target, kind, project, b_ref, n_ref, w_ref = sys.argv[1:9]
+active_path, history_path, target, kind, project, b_ref, n_ref, w_ref, manifest_path = sys.argv[1:10]
 now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 record = {
     "schemaVersion": 1,
@@ -410,6 +413,8 @@ record = {
         "worker": {"reference": w_ref},
     },
 }
+if manifest_path:
+    record["manifestPath"] = manifest_path
 pathlib.Path(active_path).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
 with pathlib.Path(history_path).open("a", encoding="utf-8") as fh:
     fh.write(json.dumps(record) + "\n")
