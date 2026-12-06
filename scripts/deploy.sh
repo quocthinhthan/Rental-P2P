@@ -27,6 +27,8 @@
 set -euo pipefail
 
 APP_DIR="${RENTAL_APP_DIR:-/opt/Rental-P2P-MVP}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+RESOLVER_SCRIPT="${SCRIPT_DIR}/lib/docker_image_resolver.py"
 EXPECTED_HOSTNAME="${RENTAL_EXPECTED_HOSTNAME:-rental-vps}"
 STATE_DIR="${RENTAL_DEPLOY_STATE_DIR:-${HOME}/rental-deploy}"
 COMPOSE_FILE="${APP_DIR}/docker-compose.registry.yml"
@@ -190,6 +192,7 @@ check_environment() {
   [ -d "${APP_DIR}" ] || fail "Deployment directory not found: ${APP_DIR}"
   [ -f "${COMPOSE_FILE}" ] || fail "Registry Compose file not found: ${COMPOSE_FILE}"
   [ -f "${ENV_FILE}" ] || fail "Production env file not found: ${ENV_FILE}"
+  [ -f "${RESOLVER_SCRIPT}" ] || fail "Image resolver helper not found: ${RESOLVER_SCRIPT}"
 
   docker info >/dev/null 2>&1 || fail "Cannot communicate with Docker daemon. Check docker group / permissions."
   docker compose version >/dev/null 2>&1 || fail "Docker Compose v2 plugin is required."
@@ -401,57 +404,7 @@ PY
 # Resolve canonical digest info for a local image or containerd image store entry
 inspect_image_digests_json() {
   local target="$1"
-  python3 - "${target}" <<'PY'
-import json, subprocess, sys
-
-target = sys.argv[1]
-empty = {
-    "id": "",
-    "descriptorDigest": "",
-    "repoDigests": [],
-    "repoTags": [],
-    "revision": "",
-    "arch": "",
-    "os": "",
-}
-
-if not target:
-    print(json.dumps(empty))
-    sys.exit(0)
-
-proc = subprocess.run(
-    ["docker", "image", "inspect", target],
-    capture_output=True,
-    text=True,
-)
-raw = proc.stdout.strip()
-if proc.returncode != 0 or not raw:
-    print(json.dumps(empty))
-    sys.exit(0)
-
-try:
-    arr = json.loads(raw)
-except json.JSONDecodeError:
-    print(json.dumps(empty))
-    sys.exit(0)
-
-if not isinstance(arr, list) or not arr:
-    print(json.dumps(empty))
-    sys.exit(0)
-
-img = arr[0] or {}
-labels = (img.get("Config") or {}).get("Labels") or {}
-descriptor = img.get("Descriptor") or {}
-print(json.dumps({
-    "id": img.get("Id", ""),
-    "descriptorDigest": descriptor.get("digest", ""),
-    "repoDigests": img.get("RepoDigests") or [],
-    "repoTags": img.get("RepoTags") or [],
-    "revision": labels.get("org.opencontainers.image.revision", ""),
-    "arch": img.get("Architecture", ""),
-    "os": img.get("Os", ""),
-}))
-PY
+  python3 "${RESOLVER_SCRIPT}" inspect-image "${target}"
 }
 
 snapshot_and_backup_production() {
@@ -475,58 +428,77 @@ snapshot_and_backup_production() {
     cp "${APP_DIR}/docker-compose.prod.yml" "${bdir}/docker-compose.prod.yml"
   fi
 
-  # Tag currently running application images locally so rollback never needs rebuild
+  # Resolve, tag, and post-tag verify every running application container image
   # NOTE: Docker repository names must be lowercase; keep backup_id in the tag segment.
-  local svc cname running_img_id rollback_tag
+  local svc cname resolved_json resolved_ref match_method c_img_id m_digest c_plat rollback_tag
   for svc in "${APP_SERVICES[@]}"; do
     cname="rental_p2p_${svc}"
     if docker inspect "${cname}" >/dev/null 2>&1; then
-      running_img_id="$(docker inspect --format '{{.Image}}' "${cname}")"
+      if ! resolved_json="$(python3 "${RESOLVER_SCRIPT}" resolve-container "${cname}")"; then
+        fail "Failed to resolve a verified local image for running container ${cname}. Aborting backup (no partial snapshot will be recorded)."
+      fi
+      resolved_ref="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("resolvedRef",""))' "${resolved_json}")"
+      match_method="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("matchMethod",""))' "${resolved_json}")"
+      c_img_id="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("containerImageId",""))' "${resolved_json}")"
+      m_digest="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("manifestDigest",""))' "${resolved_json}")"
+      c_plat="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("platform","linux/amd64"))' "${resolved_json}")"
+      [ -n "${resolved_ref}" ] || fail "Resolved image reference for ${cname} is empty. Aborting backup."
+
       rollback_tag="rental-rollback-${svc}:${backup_id}"
-      docker tag "${running_img_id}" "${rollback_tag}"
-      log "Tagged backup image for ${svc}: ${rollback_tag} (${running_img_id})"
+      docker tag "${resolved_ref}" "${rollback_tag}" \
+        || fail "Failed to tag ${resolved_ref} as ${rollback_tag} for ${cname}."
+
+      if ! python3 "${RESOLVER_SCRIPT}" verify-tag "${rollback_tag}" "${c_img_id}" "${m_digest}" "${c_plat}" >/dev/null; then
+        fail "Post-tag verification FAILED for ${rollback_tag} (container ${cname}). Aborting before writing snapshot."
+      fi
+      log "Tagged & verified backup image for ${svc}: ${rollback_tag} <- ${resolved_ref} (method=${match_method}, manifest=${m_digest:-n/a})"
     fi
   done
 
   local git_head=""
   git_head="$(git -C "${APP_DIR}" rev-parse HEAD 2>/dev/null || echo unknown)"
 
-  python3 - "${bdir}/snapshot.json" "${backup_id}" "${COMPOSE_PROJECT}" "${nginx_conf_name}" "${nginx_conf_sha}" "${ACTIVE_RELEASE_FILE}" "${git_head}" <<'PY'
-import datetime, json, pathlib, subprocess, sys
+  python3 - "${bdir}/snapshot.json" "${backup_id}" "${COMPOSE_PROJECT}" "${nginx_conf_name}" "${nginx_conf_sha}" "${ACTIVE_RELEASE_FILE}" "${git_head}" "${RESOLVER_SCRIPT}" <<'PY'
+import datetime, importlib.util, json, os, pathlib, sys
 
-out_path, backup_id, project, nginx_conf, nginx_sha, active_file, git_head = sys.argv[1:8]
+out_path, backup_id, project, nginx_conf, nginx_sha, active_file, git_head, resolver_path = sys.argv[1:9]
 
-def run_json(cmd):
-    p = subprocess.run(cmd, capture_output=True, text=True)
-    if p.returncode != 0 or not p.stdout.strip():
-        return None
-    return json.loads(p.stdout)
+spec = importlib.util.spec_from_file_location("docker_image_resolver", resolver_path)
+resolver = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(resolver)
 
 services = {}
 for svc in ("backend", "nginx", "worker", "rabbitmq", "cloudflared"):
     cname = f"rental_p2p_{svc}"
-    insp = run_json(["docker", "inspect", cname])
-    if not insp:
+    info = resolver.resolve_container_image(cname)
+    if not info.get("present"):
         services[svc] = {"present": False}
         continue
-    c = insp[0]
-    img_id = c.get("Image", "")
-    img_insp = run_json(["docker", "image", "inspect", img_id]) or [{}]
-    img = img_insp[0] if img_insp else {}
-    labels = (img.get("Config") or {}).get("Labels") or {}
+
+    is_app = svc in ("backend", "nginx", "worker")
+    if is_app and not info.get("resolved"):
+        print(f"Snapshot aborted: unresolved running image for app service {svc}", file=sys.stderr)
+        sys.exit(1)
+
+    img = info.get("image") or {}
+    rollback_tag = f"rental-rollback-{svc}:{backup_id}" if is_app else ""
     services[svc] = {
         "present": True,
         "containerName": cname,
-        "status": (c.get("State") or {}).get("Status", ""),
-        "startedAt": (c.get("State") or {}).get("StartedAt", ""),
-        "health": ((c.get("State") or {}).get("Health") or {}).get("Status", "none"),
-        "restartCount": c.get("RestartCount", 0),
-        "configImage": (c.get("Config") or {}).get("Image", ""),
-        "imageId": img_id,
-        "repoDigests": img.get("RepoDigests") or [],
-        "repoTags": img.get("RepoTags") or [],
-        "ociRevision": labels.get("org.opencontainers.image.revision", ""),
-        "rollbackTag": f"rental-rollback-{svc}:{backup_id}" if svc in ("backend", "nginx", "worker") else "",
+        "status": info.get("status", ""),
+        "startedAt": info.get("startedAt", ""),
+        "health": info.get("health", "none"),
+        "restartCount": info.get("restartCount", 0),
+        "configImage": info.get("configImage", ""),
+        "imageId": info.get("containerImageId", ""),
+        "manifestDigest": info.get("manifestDigest", ""),
+        "resolvedImageRef": info.get("resolvedRef", ""),
+        "resolutionMethod": info.get("matchMethod", ""),
+        "indexId": img.get("id", ""),
+        "repoDigests": img.get("repoDigests") or [],
+        "repoTags": img.get("repoTags") or [],
+        "ociRevision": img.get("revision", ""),
+        "rollbackTag": rollback_tag,
     }
 
 prev_active = None
@@ -538,6 +510,7 @@ if pathlib.Path(active_file).is_file():
 
 snapshot = {
     "schemaVersion": 1,
+    "status": "complete",
     "backupId": backup_id,
     "createdAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     "composeProject": project,
@@ -547,7 +520,9 @@ snapshot = {
     "previousActiveRelease": prev_active,
     "services": services,
 }
-pathlib.Path(out_path).write_text(json.dumps(snapshot, indent=2) + "\n", encoding="utf-8")
+tmp_out = f"{out_path}.tmp"
+pathlib.Path(tmp_out).write_text(json.dumps(snapshot, indent=2) + "\n", encoding="utf-8")
+os.replace(tmp_out, out_path)
 PY
   log "Snapshot written to ${bdir}/snapshot.json"
 }
@@ -576,7 +551,7 @@ determine_changed_services() {
   fi
 
   CHANGED_SERVICES=()
-  local svc cname target_ref target_digest running_img_id pulled_info running_info match
+  local svc cname target_ref target_digest pulled_info running_container_info match
   for svc in "${APP_SERVICES[@]}"; do
     cname="rental_p2p_${svc}"
     target_ref="$(get_manifest_field "images.${svc}.reference")"
@@ -587,24 +562,28 @@ determine_changed_services() {
       continue
     fi
 
-    running_img_id="$(docker inspect --format '{{.Image}}' "${cname}")"
     pulled_info="$(inspect_image_digests_json "${target_ref}")"
-    running_info="$(inspect_image_digests_json "${running_img_id}")"
+    running_container_info="$(python3 "${RESOLVER_SCRIPT}" resolve-container "${cname}" 2>/dev/null || echo '{}')"
 
-    match="$(python3 - "${running_info}" "${pulled_info}" "${target_digest}" <<'PY'
+    match="$(python3 - "${running_container_info}" "${pulled_info}" "${target_digest}" <<'PY'
 import json, sys
-r = json.loads(sys.argv[1])
+c = json.loads(sys.argv[1])
 p = json.loads(sys.argv[2])
 target_digest = sys.argv[3]
+r = c.get("image") or {}
+running_manifest = c.get("manifestDigest") or ""
+running_ids = {x for x in (c.get("containerImageId"), r.get("id")) if x}
+running_digests = {x for x in (running_manifest, r.get("descriptorDigest")) if x}
+running_digests.update(r.get("manifestDigests") or [])
 
-# Match by local config/image Id, containerd Descriptor.digest, or RepoDigests containing target manifest/index digest
-if r.get("id") and p.get("id") and r["id"] == p["id"]:
+pulled_digests = {x for x in (target_digest, p.get("descriptorDigest")) if x}
+pulled_digests.update(p.get("manifestDigests") or [])
+
+# Match by local config/image Id, containerd manifest/descriptor digest, or RepoDigests
+if p.get("id") and p["id"] in running_ids:
     print("SAME")
     sys.exit(0)
-if r.get("descriptorDigest") and r["descriptorDigest"] == target_digest:
-    print("SAME")
-    sys.exit(0)
-if r.get("descriptorDigest") and p.get("descriptorDigest") and r["descriptorDigest"] == p["descriptorDigest"]:
+if running_digests & pulled_digests:
     print("SAME")
     sys.exit(0)
 for d in r.get("repoDigests") or []:

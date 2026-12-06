@@ -13,6 +13,8 @@
 set -euo pipefail
 
 APP_DIR="${RENTAL_APP_DIR:-/opt/Rental-P2P-MVP}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+RESOLVER_SCRIPT="${SCRIPT_DIR}/lib/docker_image_resolver.py"
 STATE_DIR="${RENTAL_DEPLOY_STATE_DIR:-${HOME}/rental-deploy}"
 PUBLIC_BASE_URL="${RENTAL_PUBLIC_URL:-https://rental.thanquocthinh.id.vn}"
 
@@ -45,8 +47,15 @@ fi
 
 echo ""
 echo "2. Containers, Health, Restarts & Image Digests"
-python3 - <<'PY'
-import json, subprocess
+python3 - "${RESOLVER_SCRIPT}" <<'PY'
+import importlib.util, json, pathlib, subprocess, sys
+
+resolver_path = sys.argv[1]
+resolver = None
+if pathlib.Path(resolver_path).is_file():
+    spec = importlib.util.spec_from_file_location("docker_image_resolver", resolver_path)
+    resolver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(resolver)
 
 services = [
     "rental_p2p_nginx",
@@ -70,16 +79,27 @@ for cname in services:
     has_host_port = any(v for v in ports.values() if v)
     port_flag = "PUBLISHED!" if has_host_port else "internal"
     img_id = c.get("Image", "")
-    pi = subprocess.run(["docker", "image", "inspect", img_id], capture_output=True, text=True)
-    digest_display = img_id[:19]
-    if pi.returncode == 0 and pi.stdout.strip():
-        img = json.loads(pi.stdout)[0]
-        rd = img.get("RepoDigests") or []
+    manifest_digest = ((c.get("ImageManifestDescriptor") or {}).get("digest") or "")
+    digest_display = manifest_digest or img_id[:19]
+    if resolver is not None:
+        info = resolver.resolve_container_image(cname)
+        img = info.get("image") or {}
+        rd = img.get("repoDigests") or []
         if rd:
             digest_display = rd[0]
-        else:
-            tags = img.get("RepoTags") or []
-            digest_display = f"{tags[0] if tags else 'local'} ({img_id[:19]})"
+        elif info.get("resolved") and info.get("resolvedRef"):
+            suffix = manifest_digest[:19] if manifest_digest else img_id[:19]
+            digest_display = f"{info['resolvedRef']} ({suffix})"
+    else:
+        pi = subprocess.run(["docker", "image", "inspect", img_id], capture_output=True, text=True)
+        if pi.returncode == 0 and pi.stdout.strip():
+            img = json.loads(pi.stdout)[0]
+            rd = img.get("RepoDigests") or []
+            if rd:
+                digest_display = rd[0]
+            else:
+                tags = img.get("RepoTags") or []
+                digest_display = f"{tags[0] if tags else 'local'} ({img_id[:19]})"
     print(f"  {cname:<24} {state:<10} {health:<10} {str(restarts):<9} {port_flag:<10} {digest_display}")
 PY
 
