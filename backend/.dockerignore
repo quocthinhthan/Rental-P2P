@@ -5,9 +5,17 @@
 # Dependencies
 node_modules
 
-# Environment files & secrets
+# Environment files, secrets, keys & backups
 .env
 .env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.bak
+backups
+tests
 
 # Build outputs & caches
 build

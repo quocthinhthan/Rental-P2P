@@ -1,4 +1,6 @@
-# VCS
+# Root Docker build context is used by backend/Dockerfile (needs backend/ + swagger.yaml only)
+
+# VCS & CI
 .git
 .gitignore
 .gitattributes
@@ -8,18 +10,43 @@
 node_modules
 **/node_modules
 
-# Environment files & secrets
+# Environment files, secrets, keys & backups
 .env
 .env.*
 **/.env
 **/.env.*
+*.pem
+**/*.pem
+*.key
+**/*.key
+*.p12
+**/*.p12
+*.pfx
+**/*.pfx
+*.crt
+**/*.crt
+*.bak
+**/*.bak
+backups
+**/backups
+rental-backups
+**/rental-backups
 
-# Out-of-scope & editor/agent folders
+# Unrelated workspaces, docs & ops scripts (not needed in backend image)
 mobile
+frontend
+notification-worker
+nginx
+docs
+scripts
 .agents
 .vscode
 .idea
 .42c
+*.md
+*.ps1
+docker-compose*.yml
+deploy.sh
 
 # Build outputs & caches
 build
@@ -46,3 +73,4 @@ temp
 .DS_Store
 Thumbs.db
 backend/--prepare
+backend/tests
