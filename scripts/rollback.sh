@@ -21,6 +21,8 @@
 set -euo pipefail
 
 APP_DIR="${RENTAL_APP_DIR:-/opt/Rental-P2P-MVP}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+RESOLVER_SCRIPT="${SCRIPT_DIR}/lib/docker_image_resolver.py"
 STATE_DIR="${RENTAL_DEPLOY_STATE_DIR:-${HOME}/rental-deploy}"
 COMPOSE_FILE="${APP_DIR}/docker-compose.registry.yml"
 ENV_FILE="${APP_DIR}/.env.prod"
@@ -145,10 +147,16 @@ PY
 import json, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))
 svcs = d.get("services", {})
-b_id = (svcs.get("backend") or {}).get("imageId", "")[:19]
-n_id = (svcs.get("nginx") or {}).get("imageId", "")[:19]
-w_id = (svcs.get("worker") or {}).get("imageId", "")[:19]
-print(f"  {d.get('backupId')}  createdAt={d.get('createdAt')}  backend={b_id} nginx={n_id} worker={w_id}")
+status = d.get("status", "legacy")
+complete = (status in ("complete", "legacy")) and all(
+    (svcs.get(s) or {}).get("present") and ((svcs.get(s) or {}).get("rollbackTag") or (svcs.get(s) or {}).get("resolvedImageRef"))
+    for s in ("backend", "nginx", "worker")
+)
+flag = "VALID" if complete else "INCOMPLETE"
+b_id = ((svcs.get("backend") or {}).get("manifestDigest") or (svcs.get("backend") or {}).get("imageId", ""))[:19]
+n_id = ((svcs.get("nginx") or {}).get("manifestDigest") or (svcs.get("nginx") or {}).get("imageId", ""))[:19]
+w_id = ((svcs.get("worker") or {}).get("manifestDigest") or (svcs.get("worker") or {}).get("imageId", ""))[:19]
+print(f"  {d.get('backupId')}  [{flag}]  createdAt={d.get('createdAt')}  backend={b_id} nginx={n_id} worker={w_id}")
 PY
     done
   else
@@ -238,13 +246,23 @@ PY
     eval "$(python3 - "${snapshot_file}" <<'PY'
 import json, shlex, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))
+status = d.get("status")
+if status is not None and status != "complete":
+    print(f"Refusing partial/incomplete snapshot '{d.get('backupId')}' (status={status}).", file=sys.stderr)
+    sys.exit(1)
 svcs = d.get("services", {})
 for svc, var in (("backend", "TARGET_BACKEND_REF"), ("nginx", "TARGET_NGINX_REF"), ("worker", "TARGET_WORKER_REF")):
     s = svcs.get(svc) or {}
-    ref = s.get("rollbackTag") or s.get("imageId") or ""
+    if not s.get("present"):
+        print(f"Refusing partial snapshot '{d.get('backupId')}': service '{svc}' is missing.", file=sys.stderr)
+        sys.exit(1)
+    ref = s.get("rollbackTag") or s.get("resolvedImageRef") or ""
+    if not ref:
+        print(f"Refusing partial snapshot '{d.get('backupId')}': service '{svc}' has no verified rollbackTag or resolvedImageRef.", file=sys.stderr)
+        sys.exit(1)
     print(f"{var}={shlex.quote(ref)}")
 PY
-)"
+)" || fail "Snapshot '${TARGET_RELEASE}' is incomplete and cannot be used as a rollback target."
     return 0
   fi
 
@@ -261,9 +279,11 @@ PY
         worker) TARGET_WORKER_REF="${matched}" ;;
       esac
     else
-      # Fallback to currently running image for services unchanged in that legacy release (e.g. worker)
-      local cur_img
-      cur_img="$(docker inspect --format '{{.Image}}' "rental_p2p_${svc}" 2>/dev/null || true)"
+      # Fallback to verified running image for services unchanged in that legacy release (e.g. worker)
+      local cur_img=""
+      if [ -f "${RESOLVER_SCRIPT}" ]; then
+        cur_img="$(python3 "${RESOLVER_SCRIPT}" resolve-container "rental_p2p_${svc}" 2>/dev/null | python3 -c 'import json,sys; d=json.loads(sys.stdin.read() or "{}"); print(d.get("resolvedRef",""))' || true)"
+      fi
       case "${svc}" in
         backend) TARGET_BACKEND_REF="${cur_img}" ;;
         nginx) TARGET_NGINX_REF="${cur_img}" ;;
