@@ -401,20 +401,50 @@ PY
 # Resolve canonical digest info for a local image or containerd image store entry
 inspect_image_digests_json() {
   local target="$1"
-  docker image inspect "${target}" 2>/dev/null | python3 - <<'PY'
-import json, sys
-raw = sys.stdin.read().strip()
-if not raw:
-    print(json.dumps({"id": "", "repoDigests": [], "repoTags": [], "revision": ""}))
+  python3 - "${target}" <<'PY'
+import json, subprocess, sys
+
+target = sys.argv[1]
+empty = {
+    "id": "",
+    "descriptorDigest": "",
+    "repoDigests": [],
+    "repoTags": [],
+    "revision": "",
+    "arch": "",
+    "os": "",
+}
+
+if not target:
+    print(json.dumps(empty))
     sys.exit(0)
-arr = json.loads(raw)
-if not arr:
-    print(json.dumps({"id": "", "repoDigests": [], "repoTags": [], "revision": ""}))
+
+proc = subprocess.run(
+    ["docker", "image", "inspect", target],
+    capture_output=True,
+    text=True,
+)
+raw = proc.stdout.strip()
+if proc.returncode != 0 or not raw:
+    print(json.dumps(empty))
     sys.exit(0)
-img = arr[0]
+
+try:
+    arr = json.loads(raw)
+except json.JSONDecodeError:
+    print(json.dumps(empty))
+    sys.exit(0)
+
+if not isinstance(arr, list) or not arr:
+    print(json.dumps(empty))
+    sys.exit(0)
+
+img = arr[0] or {}
 labels = (img.get("Config") or {}).get("Labels") or {}
+descriptor = img.get("Descriptor") or {}
 print(json.dumps({
     "id": img.get("Id", ""),
+    "descriptorDigest": descriptor.get("digest", ""),
     "repoDigests": img.get("RepoDigests") or [],
     "repoTags": img.get("RepoTags") or [],
     "revision": labels.get("org.opencontainers.image.revision", ""),
@@ -567,8 +597,14 @@ r = json.loads(sys.argv[1])
 p = json.loads(sys.argv[2])
 target_digest = sys.argv[3]
 
-# Match either by exact local containerd/config image Id OR by RepoDigests containing the target manifest/index digest
+# Match by local config/image Id, containerd Descriptor.digest, or RepoDigests containing target manifest/index digest
 if r.get("id") and p.get("id") and r["id"] == p["id"]:
+    print("SAME")
+    sys.exit(0)
+if r.get("descriptorDigest") and r["descriptorDigest"] == target_digest:
+    print("SAME")
+    sys.exit(0)
+if r.get("descriptorDigest") and p.get("descriptorDigest") and r["descriptorDigest"] == p["descriptorDigest"]:
     print("SAME")
     sys.exit(0)
 for d in r.get("repoDigests") or []:
@@ -594,10 +630,13 @@ PY
     current_nginx_sha="$(sha256sum "${nginx_conf_path}" | awk '{print $1}')"
     prev_nginx_sha="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('nginxConfSha256',''))" "${ACTIVE_RELEASE_FILE}" 2>/dev/null || true)"
     if [ -n "${prev_nginx_sha}" ] && [ "${current_nginx_sha}" != "${prev_nginx_sha}" ]; then
-      if [[ ! " ${CHANGED_SERVICES[*]} " =~ " nginx " ]]; then
-        log "Detected change in bind-mounted Nginx config (${nginx_conf_name}); scheduling nginx recreation."
-        CHANGED_SERVICES+=("nginx")
-      fi
+      case " ${CHANGED_SERVICES[*]} " in
+        *" nginx "*) ;;
+        *)
+          log "Detected change in bind-mounted Nginx config (${nginx_conf_name}); scheduling nginx recreation."
+          CHANGED_SERVICES+=("nginx")
+          ;;
+      esac
     fi
   fi
 }
