@@ -5,6 +5,14 @@ require('dotenv').config();
 const amqp = require('amqplib');
 const mongoose = require('mongoose');
 const nodemailer = require('nodemailer');
+const {
+  BRAND_NAME,
+  buildForgotPasswordEmail,
+  buildNewRentalRequestEmail,
+  buildRentalStatusChangedEmail,
+  buildContractSignedEmail,
+  buildContractCompletedEmail
+} = require('./emailTemplates');
 
 const QUEUE_NAME = 'notification_queue';
 const RABBITMQ_URI = process.env.RABBITMQ_URI || 'amqp://rabbitmq';
@@ -556,21 +564,21 @@ const sendNotification = async (data) => {
       }
 
       const pdfBuffer = await generateContractPDF(contract, rental, ownerSigBuffer, renterSigBuffer, false);
+      const rentalUrl = `${getPrimaryFrontendUrl('http://localhost:3000')}/my-rentals/${rental._id}`;
+      const template = buildContractSignedEmail({
+        owner: rental.ownerId,
+        renter: rental.renterId,
+        contract,
+        rental,
+        rentalUrl
+      });
 
       const mailOptions = {
-        from: `"P2P Rental" <${process.env.EMAIL_USER}>`,
+        from: `"${BRAND_NAME}" <${process.env.EMAIL_USER}>`,
         to: [rental.ownerId.email, rental.renterId.email].join(','),
-        subject: `📄 Hợp đồng điện tử đã ký kết thành công: "${contract.itemInfo?.name}"`,
-        html: `
-        <div style="font-family: Arial, sans-serif; line-height: 1.6; color: #333;">
-          <h2 style="color:#28a745;">Ký kết hợp đồng thành công</h2>
-          <p>Xin chào <strong>${rental.ownerId.fullName}</strong> và <strong>${rental.renterId.fullName}</strong>,</p>
-          <p>Hai bên đã hoàn tất việc ký kết hợp đồng điện tử cho đơn thuê vật phẩm <strong>${contract.itemInfo?.name}</strong>.</p>
-          <p>Đính kèm trong email này là tệp PDF hợp đồng chính thức để hai bên lưu trữ và làm bằng chứng đối chiếu khi giao nhận đồ.</p>
-          <p>Vui lòng tiến hành giao nhận đồ đúng hẹn và kiểm tra kỹ tình trạng sản phẩm trước khi xác nhận trên hệ thống.</p>
-          <br>
-          <p>Trân trọng,<br><strong>P2P Rental Team</strong></p>
-        </div>`,
+        subject: template.subject,
+        html: template.html,
+        text: template.text,
         attachments: [
           {
             filename: `hop-dong-dien-tu-${rental.code || data.rentalId}.pdf`,
@@ -629,21 +637,21 @@ const sendNotification = async (data) => {
       }
 
       const pdfBuffer = await generateContractPDF(contract, rental, ownerSigBuffer, renterSigBuffer, true);
+      const rentalUrl = `${getPrimaryFrontendUrl('http://localhost:3000')}/my-rentals/${rental._id}`;
+      const template = buildContractCompletedEmail({
+        owner: rental.ownerId,
+        renter: rental.renterId,
+        contract,
+        rental,
+        rentalUrl
+      });
 
       const mailOptions = {
-        from: `"P2P Rental" <${process.env.EMAIL_USER}>`,
+        from: `"${BRAND_NAME}" <${process.env.EMAIL_USER}>`,
         to: [rental.ownerId.email, rental.renterId.email].join(','),
-        subject: `📄 Hợp đồng điện tử hoàn tất giao dịch: "${contract.itemInfo?.name}"`,
-        html: `
-        <div style="font-family: Arial, sans-serif; line-height: 1.6; color: #333;">
-          <h2 style="color:#28a745;">Giao dịch hoàn tất thành công</h2>
-          <p>Xin chào <strong>${rental.ownerId.fullName}</strong> và <strong>${rental.renterId.fullName}</strong>,</p>
-          <p>Đơn thuê vật phẩm <strong>${contract.itemInfo?.name}</strong> đã hoàn thành và được xác nhận tình trạng hoàn trả thành công bởi cả hai bên.</p>
-          <p>Đính kèm trong email này là bản hợp đồng điện tử chính thức <strong>kèm theo Phụ lục Bàn giao & Hoàn trả</strong> chi tiết ghi nhận tình trạng vật phẩm khi giao và nhận đồ.</p>
-          <p>Cảm ơn quý khách đã tin tưởng và sử dụng dịch vụ chia sẻ vật phẩm qua Rental P2P!</p>
-          <br>
-          <p>Trân trọng,<br><strong>P2P Rental Team</strong></p>
-        </div>`,
+        subject: template.subject,
+        html: template.html,
+        text: template.text,
         attachments: [
           {
             filename: `hop-dong-hoan-tat-${rental.code || data.rentalId}.pdf`,
@@ -661,19 +669,18 @@ const sendNotification = async (data) => {
     if (data.task === 'forgot_password') {
       console.info('[WORKER] Sending password reset email', { requestId: data.requestId });
       const resetUrl = `${getPrimaryFrontendUrl('http://localhost:3000')}/reset-password/${data.resetToken}`;
+      const template = buildForgotPasswordEmail({
+        fullName: data.fullName,
+        resetUrl,
+        expiresMinutes: 10
+      });
 
       const mailOptions = {
-        from: `"P2P Rental" <${process.env.EMAIL_USER}>`,
+        from: `"${BRAND_NAME}" <${process.env.EMAIL_USER}>`,
         to: data.email,
-        subject: `🔑 Yêu cầu khôi phục mật khẩu`,
-        html: `
-        <div style="font-family: Arial, sans-serif; line-height: 1.6; color: #333;">
-          <h2>Khôi phục mật khẩu</h2>
-          <p>Xin chào <strong>${data.fullName}</strong>,</p>
-          <p>Bạn đã yêu cầu đặt lại mật khẩu. Vui lòng bấm vào nút bên dưới để đặt lại mật khẩu (Link có hiệu lực trong 10 phút):</p>
-          <a href="${resetUrl}" style="display:inline-block;padding:10px 20px;background:#28a745;color:#fff;text-decoration:none;border-radius:5px;">Đặt lại mật khẩu</a>
-          <p>Nếu bạn không yêu cầu, vui lòng bỏ qua email này.</p>
-        </div>`
+        subject: template.subject,
+        html: template.html,
+        text: template.text
       };
 
       const { messageId } = await transporter.sendMail(mailOptions);
@@ -705,6 +712,8 @@ const sendNotification = async (data) => {
       status
     } = rental;
 
+    const rentalUrl = `${getPrimaryFrontendUrl('http://localhost:3000')}/my-rentals/${rental._id}`;
+
     // ================= EMAIL TEMPLATE =================
 
     if (data.task === 'new_rental_request') {
@@ -712,33 +721,20 @@ const sendNotification = async (data) => {
 
       if (!ownerId) return console.error('Owner not found');
 
+      const template = buildNewRentalRequestEmail({
+        owner: ownerId,
+        renter: renterId,
+        item: itemId,
+        rental,
+        rentalUrl
+      });
+
       const mailOptions = {
-        from: `"P2P Rental" <${process.env.EMAIL_USER}>`,
+        from: `"${BRAND_NAME}" <${process.env.EMAIL_USER}>`,
         to: ownerId.email,
-        subject: `📩 Yêu cầu thuê mới: "${itemId.name}"`,
-        html: `
-        <div style="font-family: Arial, sans-serif; line-height: 1.6; color: #333;">
-          <h2 style="color:#007bff;">Yêu cầu thuê mới</h2>
-          <p>Xin chào <strong>${ownerId.fullName}</strong>,</p>
-          <p>Bạn có yêu cầu thuê cho vật phẩm:</p>
-
-          <div style="padding:12px;border-left:4px solid #007bff;background:#f4f7ff">
-            <p><strong>Vật phẩm:</strong> ${itemId.name}</p>
-            <p><strong>Người thuê:</strong> ${renterId.fullName} (${renterId.email})</p>
-            <p><strong>Thời gian:</strong> ${formatDate(startDate)} ➝ ${formatDate(endDate)}</p>
-            <p><strong>Phí thuê:</strong> ${Number(rentalFee || 0).toLocaleString('vi-VN')} VNĐ</p>
-            <p><strong>Tiền cọc:</strong> ${Number(depositAmount || 0).toLocaleString('vi-VN')} VNĐ</p>
-            <p><strong>Tổng thanh toán:</strong> ${Number(totalAmount || 0).toLocaleString('vi-VN')} VNĐ</p>
-            <p><strong>Ghi chú:</strong> ${note || '<em>Không có</em>'}</p>
-          </div>
-
-          <a href="${getPrimaryFrontendUrl('#')}"
-            style="display:inline-block;margin-top:16px;padding:10px 18px;background:#007bff;color:#fff;text-decoration:none;border-radius:6px;">
-            Xử lý yêu cầu
-          </a>
-
-          <p style="margin-top:24px;">Trân trọng,<br><strong>P2P Rental Team</strong></p>
-        </div>`
+        subject: template.subject,
+        html: template.html,
+        text: template.text
       };
 
       await transporter.sendMail(mailOptions);
@@ -746,56 +742,34 @@ const sendNotification = async (data) => {
     }
 
     if (data.task === 'rental_status_changed') {
-      console.log(`[WORKER] Processing status changed: ${status}`);
+      const effectiveStatus = data.status || status;
+      console.log(`[WORKER] Processing status changed: ${effectiveStatus}`);
 
       if (!renterId) return console.error('Renter not found');
 
-      let color = '#6c757d';
-      let message = '';
-      let title = '📢 Cập nhật đơn thuê';
+      const template = buildRentalStatusChangedEmail({
+        renter: renterId,
+        owner: ownerId,
+        item: itemId,
+        rental,
+        status: effectiveStatus,
+        rentalUrl
+      });
 
-      if (status === 'confirmed') {
-        color = '#28a745';
-        title = '✅ Đơn thuê đã được chấp nhận';
-        message = `
-        <p><strong>Hợp đồng điện tử đã sẵn sàng. Vui lòng mở đơn thuê và ký hợp đồng trước khi giao nhận vật phẩm.</strong></p>
-        <p>Yêu cầu thuê <strong>${itemId.name}</strong> từ 
-        ${formatDate(startDate)} đến ${formatDate(endDate)} đã được chấp nhận.</p>
-        <p>Sau khi cả hai bên ký đầy đủ, đơn thuê mới có thể chuyển sang bước giao/nhận đồ.</p>`;
-      }
-
-      if (status === 'rejected') {
-        color = '#dc3545';
-        title = '❌ Đơn thuê đã bị từ chối';
-        message = `
-        <p>Yêu cầu thuê <strong>${itemId.name}</strong> đã bị từ chối.</p>
-        <p>Bạn có thể tìm vật phẩm khác phù hợp hơn.</p>`;
-      }
+      const recipients = effectiveStatus === 'cancelled'
+        ? Array.from(new Set([renterId?.email, ownerId?.email].filter(Boolean)))
+        : [renterId.email];
 
       const mailOptions = {
-        from: `"P2P Rental" <${process.env.EMAIL_USER}>`,
-        to: renterId.email,
-        subject: title,
-        html: `
-        <div style="font-family:Arial, sans-serif; line-height:1.6; color:#333;">
-          <h2 style="color:${color};">${title}</h2>
-          <p>Xin chào <strong>${renterId.fullName}</strong> (${renterId.email}),</p>
-
-          <div style="padding:14px;border-left:4px solid ${color};background:#f8f9fa;margin:14px 0;">
-            ${message}
-          </div>
-
-          <a href="${getPrimaryFrontendUrl('#')}"
-            style="display:inline-block;padding:10px 18px;background:${color};color:#fff;text-decoration:none;border-radius:6px;">
-            Xem chi tiết đơn thuê
-          </a>
-
-          <p style="margin-top:24px;">Trân trọng,<br><strong>P2P Rental Team</strong></p>
-        </div>`
+        from: `"${BRAND_NAME}" <${process.env.EMAIL_USER}>`,
+        to: recipients.join(','),
+        subject: template.subject,
+        html: template.html,
+        text: template.text
       };
 
       await transporter.sendMail(mailOptions);
-      console.log(`[WORKER] Email sent to renter ${renterId.email}`);
+      console.log(`[WORKER] Email sent to ${recipients.join(', ')}`);
     }
   } catch (error) {
     if (data.task !== 'forgot_password') {
