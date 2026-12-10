@@ -16,6 +16,7 @@ import {
 } from '../utils/cloudinaryImage';
 import { formatItemCode } from '../utils/itemCode';
 import { sanitizeDescription } from '../utils/sanitize';
+import { PERMISSIONS, ROLE_LABELS, hasPermission, isStaffUser } from '../utils/rbac';
 import UserTrustSummary, { RatingSummary, TrustBadge } from '../components/Trust/TrustBadge';
 
 const MILLISECONDS_PER_DAY = 24 * 60 * 60 * 1000;
@@ -612,8 +613,10 @@ function ItemDetailPage() {
   if (!item)  return <div className="alert alert-warning m-4">Vật phẩm không tồn tại.</div>;
 
   const isOwner = isLoggedIn && user?._id === item.owner?._id;
+  const isStaff = isLoggedIn && isStaffUser(user);
+  const canReadAdminItems = hasPermission(user, PERMISSIONS.ITEMS_READ_ALL);
   const isHidden = item.status === ItemStatus.DELISTED || item.delistedByAdmin;
-  if (isHidden && !isOwner) {
+  if (isHidden && !isOwner && !canReadAdminItems) {
     return <div className="alert alert-warning m-4">Sản phẩm không còn hiển thị.</div>;
   }
 
@@ -748,7 +751,7 @@ function ItemDetailPage() {
             {/* Title with Favorite Button */}
             <div className="d-flex align-items-center justify-content-between gap-3 mb-2 flex-wrap">
               <h1 className="idp-product-title mb-0" style={{ flex: 1 }}>{item.name}</h1>
-              {!isOwner && (
+              {!isOwner && !isStaff && (
                 <button
                   type="button"
                   className="btn-favorite-toggle"
@@ -791,7 +794,7 @@ function ItemDetailPage() {
                 />
               </div>
               
-              {!isOwner && (
+              {!isOwner && !isStaff && (
                 <button
                   type="button"
                   className="idp-report-text-btn"
@@ -844,7 +847,35 @@ function ItemDetailPage() {
 
               {/* Form area */}
               <div className="idp-booking-form-area">
-                {item.delistedByAdmin ? (
+                {isStaff ? (
+                  <div className="alert alert-info border-0 rounded-4 mb-0 p-4 shadow-sm">
+                    <div className="d-flex align-items-start gap-3">
+                      <div
+                        className="bg-white rounded-circle d-inline-flex justify-content-center align-items-center flex-shrink-0 shadow-sm"
+                        style={{ width: '44px', height: '44px' }}
+                      >
+                        <i className="fas fa-user-shield text-primary fs-5" />
+                      </div>
+                      <div className="flex-grow-1">
+                        <h6 className="fw-bold text-dark mb-1">
+                          Chế độ xem quản trị ({ROLE_LABELS[user?.role] || user?.role})
+                        </h6>
+                        <p className="text-muted small mb-3">
+                          Tài khoản nhân sự chỉ xem thông tin sản phẩm và không thể đặt thuê, thêm yêu thích hoặc báo cáo vi phạm P2P.
+                        </p>
+                        {canReadAdminItems && (
+                          <Link
+                            to={`/admin/items/${item._id}`}
+                            className="btn btn-primary btn-sm rounded-pill px-3 fw-semibold"
+                          >
+                            <i className="fas fa-external-link-alt me-2" />
+                            Mở trang quản trị sản phẩm
+                          </Link>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ) : item.delistedByAdmin ? (
                   <div className="alert alert-warning mb-0">Bạn chỉ có thể xem chi tiết sản phẩm này.</div>
                 ) : !isOwner ? (
                   <>
@@ -1291,19 +1322,21 @@ function ItemDetailPage() {
                         )}
 
                         {/* Review entry point */}
-                        <div className="mt-4 pt-4 border-top">
-                          <p className="idp-review-form-title">Bạn muốn đánh giá sau khi thuê?</p>
-                          {!isLoggedIn && (
-                            <div className="alert alert-light border">
-                              <Link to="/login">Đăng nhập</Link> để xem đơn thuê và gửi đánh giá cho đúng đối phương.
-                            </div>
-                          )}
-                          {isLoggedIn && (
-                            <div className="alert alert-light border">
-                              Đánh giá được gửi từ <Link to="/my-rentals">Đơn thuê của tôi</Link> sau khi đơn hoàn thành, để cả chủ sở hữu và người thuê có thể đánh giá lẫn nhau theo đúng đơn.
-                            </div>
-                          )}
-                        </div>
+                        {!isStaff && (
+                          <div className="mt-4 pt-4 border-top">
+                            <p className="idp-review-form-title">Bạn muốn đánh giá sau khi thuê?</p>
+                            {!isLoggedIn && (
+                              <div className="alert alert-light border">
+                                <Link to="/login">Đăng nhập</Link> để xem đơn thuê và gửi đánh giá cho đúng đối phương.
+                              </div>
+                            )}
+                            {isLoggedIn && (
+                              <div className="alert alert-light border">
+                                Đánh giá được gửi từ <Link to="/my-rentals">Đơn thuê của tôi</Link> sau khi đơn hoàn thành, để cả chủ sở hữu và người thuê có thể đánh giá lẫn nhau theo đúng đơn.
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -1336,7 +1369,7 @@ function ItemDetailPage() {
 
         {/* ══ MODAL BÁO CÁO SẢN PHẨM ══ */}
         <ReportItemModal
-          isOpen={isReportOpen}
+          isOpen={isReportOpen && !isStaff}
           itemId={itemId}
           onClose={() => setIsReportOpen(false)}
         />

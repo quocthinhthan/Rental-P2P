@@ -1,5 +1,12 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User.model');
+const {
+  ROLES,
+  PERMISSIONS,
+  hasPermission,
+  hasAnyPermission,
+  isStaffRole
+} = require('../constants/rbac.constant');
 
 // Middleware_bảo_vệ_các_route
 const protect = async (req, res, next) => {
@@ -49,14 +56,74 @@ const protect = async (req, res, next) => {
   }
 };
 
-// Middleware_kiểm_tra_quyền_Admin
+// Middleware kiểm tra quyền Admin (giữ tương thích ngược cho caller cũ)
 const admin = (req, res, next) => {
-  if (req.user && req.user.role === 'admin') {
+  if (req.user && (req.user.role === ROLES.ADMIN || req.user.role === ROLES.SUPER_ADMIN)) {
     next();
   } else {
-    res.status(403).json({ message: 'Forbidden: Admin role required' });
+    res.status(403).json({
+      code: 'FORBIDDEN_ROLE',
+      message: 'Forbidden: Admin role required'
+    });
   }
 };
+
+// Middleware kiểm tra theo Permission cụ thể (RBAC)
+const requirePermission = (...requiredPermissions) => (req, res, next) => {
+  if (!req.user) {
+    return res.status(401).json({ message: 'Unauthorized' });
+  }
+
+  const missing = requiredPermissions.find((permission) => !hasPermission(req.user, permission));
+  if (!missing) {
+    return next();
+  }
+
+  if (missing === PERMISSIONS.P2P_TRANSACT && isStaffRole(req.user)) {
+    return res.status(403).json({
+      code: 'STAFF_P2P_FORBIDDEN',
+      message: 'Tài khoản quản trị nội bộ không được phép tham gia giao dịch P2P. Vui lòng sử dụng tài khoản người dùng riêng.'
+    });
+  }
+
+  return res.status(403).json({
+    code: 'FORBIDDEN_PERMISSION',
+    permission: missing,
+    message: 'Forbidden: Bạn không có quyền thực hiện thao tác này.'
+  });
+};
+
+const requireAnyPermission = (...permissions) => (req, res, next) => {
+  if (!req.user) {
+    return res.status(401).json({ message: 'Unauthorized' });
+  }
+
+  if (hasAnyPermission(req.user, permissions)) {
+    return next();
+  }
+
+  return res.status(403).json({
+    code: 'FORBIDDEN_PERMISSION',
+    message: 'Forbidden: Bạn không có quyền thực hiện thao tác này.'
+  });
+};
+
+const requireRole = (...allowedRoles) => (req, res, next) => {
+  if (!req.user) {
+    return res.status(401).json({ message: 'Unauthorized' });
+  }
+
+  if (allowedRoles.includes(req.user.role)) {
+    return next();
+  }
+
+  return res.status(403).json({
+    code: 'FORBIDDEN_ROLE',
+    message: 'Forbidden: Vai trò của bạn không được phép thực hiện thao tác này.'
+  });
+};
+
+const requireP2PUser = requirePermission(PERMISSIONS.P2P_TRANSACT);
 
 // Middleware kiểm tra xem user đã eKYC chưa (Có tick xanh và giấy tờ còn hiệu lực)
 const checkVerified = (req, res, next) => {
@@ -77,4 +144,12 @@ const checkVerified = (req, res, next) => {
   });
 };
 
-module.exports = { protect, admin, checkVerified };
+module.exports = {
+  protect,
+  admin,
+  checkVerified,
+  requirePermission,
+  requireAnyPermission,
+  requireRole,
+  requireP2PUser
+};

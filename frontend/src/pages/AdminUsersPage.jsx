@@ -3,21 +3,25 @@ import Swal from 'sweetalert2';
 import AdminHero from '../components/Admin/AdminHero';
 import Spinner from '../components/Common/Spinner';
 import CustomSelect from '../components/Common/CustomSelect';
+import { useAuth } from '../contexts/AuthContext';
+import {
+  PERMISSIONS,
+  ROLES,
+  ROLE_LABELS,
+  hasPermission,
+  canModerateTargetUser,
+} from '../utils/rbac';
 import {
   getAdminUsers,
   getAdminUserDetail,
   updateAdminUserStatus,
+  updateAdminUserRole,
   requireAdminUserEkyc,
   getAdminAuditLogs
 } from '../services/api';
 import '../styles/AdminUsersPage.css';
 
 // Chế độ xem & dịch nhãn
-const ROLE_LABELS = {
-  admin: 'Quản trị viên',
-  user: 'Thành viên'
-};
-
 const EKYC_LABELS = {
   unverified: 'Chưa liên kết',
   pending: 'Chờ duyệt',
@@ -35,17 +39,36 @@ const EKYC_CLASSES = {
 const ACTION_MAP = {
   'admin.user.update_status': 'Cập nhật trạng thái tài khoản',
   'admin.user.update_ekyc': 'Cập nhật eKYC',
+  'admin.user.update_role': 'Cập nhật vai trò tài khoản',
   'admin.item.update_status': 'Cập nhật trạng thái sản phẩm',
   'admin.item.update_feature': 'Cập nhật tin nổi bật',
   'admin.item_report.resolve': 'Xử lý báo cáo sản phẩm',
-  'admin.dispute.resolve': 'Giải quyết tranh chấp'
+  'admin.dispute.resolve': 'Giải quyết tranh chấp',
+  'admin.rental.cancel': 'Hủy đơn thuê (Quản trị)'
 };
+
+const ROLE_OPTIONS = [
+  { value: ROLES.USER, label: `${ROLE_LABELS[ROLES.USER]} (User)` },
+  { value: ROLES.MODERATOR, label: ROLE_LABELS[ROLES.MODERATOR] },
+  { value: ROLES.ADMIN, label: ROLE_LABELS[ROLES.ADMIN] },
+  { value: ROLES.SUPER_ADMIN, label: ROLE_LABELS[ROLES.SUPER_ADMIN] },
+];
 
 const ROLE_FILTER_OPTIONS = [
   { value: 'all', label: 'Tất cả vai trò' },
-  { value: 'user', label: 'Thành viên (User)' },
-  { value: 'admin', label: 'Quản trị viên (Admin)' },
+  ...ROLE_OPTIONS,
 ];
+
+const ROLE_ERROR_MESSAGES = {
+  USER_HAS_ACTIVE_P2P_ACTIVITY:
+    'Không thể nâng cấp tài khoản đang có đơn thuê mở hoặc sản phẩm đang hiển thị lên vai trò nội bộ. Vui lòng hoàn tất/ẩn trước hoặc tạo tài khoản nội bộ riêng.',
+  LAST_SUPER_ADMIN_REQUIRED:
+    'Hệ thống phải duy trì ít nhất một tài khoản Super Admin đang hoạt động.',
+  CANNOT_MODIFY_SELF:
+    'Không thể tự thay đổi vai trò của chính mình.',
+  INVALID_ROLE:
+    'Vai trò được chọn không hợp lệ.',
+};
 
 const STATUS_FILTER_OPTIONS = [
   { value: 'all', label: 'Tất cả trạng thái' },
@@ -81,6 +104,7 @@ const AUDIT_TARGET_OPTIONS = [
   { value: 'Item', label: 'Sản phẩm (Item)' },
   { value: 'ItemReport', label: 'Báo cáo vi phạm (ItemReport)' },
   { value: 'Dispute', label: 'Tranh chấp (Dispute)' },
+  { value: 'Rental', label: 'Đơn thuê (Rental)' },
 ];
 
 const SUSPEND_DURATION_OPTIONS = [
@@ -92,6 +116,13 @@ const SUSPEND_DURATION_OPTIONS = [
 ];
 
 export default function AdminUsersPage() {
+  const { user: currentUser } = useAuth();
+  const canReadAuditLogs = hasPermission(currentUser, PERMISSIONS.AUDIT_LOGS_READ);
+  const canReadEkyc = hasPermission(currentUser, PERMISSIONS.USERS_EKYC_READ);
+  const canModerateUsers = hasPermission(currentUser, PERMISSIONS.USERS_MODERATE);
+  const canRevokeEkyc = hasPermission(currentUser, PERMISSIONS.USERS_EKYC_REVOKE);
+  const canManageRoles = hasPermission(currentUser, PERMISSIONS.ROLES_MANAGE);
+
   const [activeTab, setActiveTab] = useState('users'); // 'users' | 'audit'
   
   // States cho quản lý Người dùng
@@ -126,6 +157,9 @@ export default function AdminUsersPage() {
   const [suspendDuration, setSuspendDuration] = useState('unban');
   const [suspendReason, setSuspendReason] = useState('');
   const [actionSubmitting, setActionSubmitting] = useState(false);
+  const [selectedRole, setSelectedRole] = useState(ROLES.USER);
+  const [roleReason, setRoleReason] = useState('');
+  const [roleSubmitting, setRoleSubmitting] = useState(false);
 
   // Fetch Danh sách Người dùng
   const fetchUsers = useCallback(async () => {
@@ -171,12 +205,18 @@ export default function AdminUsersPage() {
   }, [auditFilters]);
 
   useEffect(() => {
+    if (activeTab === 'audit' && !canReadAuditLogs) {
+      setActiveTab('users');
+    }
+  }, [activeTab, canReadAuditLogs]);
+
+  useEffect(() => {
     if (activeTab === 'users') {
       fetchUsers();
-    } else {
+    } else if (activeTab === 'audit' && canReadAuditLogs) {
       fetchAuditLogs();
     }
-  }, [activeTab, fetchUsers, fetchAuditLogs]);
+  }, [activeTab, canReadAuditLogs, fetchUsers, fetchAuditLogs]);
 
   // Xử lý xem chi tiết người dùng
   const handleOpenDetail = async (userId) => {
@@ -185,12 +225,14 @@ export default function AdminUsersPage() {
       setDetailLoading(true);
       setSuspendDuration('unban');
       setSuspendReason('');
+      setRoleReason('');
       
       const response = await getAdminUserDetail(userId);
       setUserDetail(response.data);
 
       // Nếu đang bị khóa/đình chỉ thì pre-fill form
       const user = response.data?.user;
+      setSelectedRole(user?.role || ROLES.USER);
       if (user?.isBanned) {
         setSuspendDuration('permanent');
       } else if (user?.suspendedUntil && new Date(user.suspendedUntil) > new Date()) {
@@ -209,7 +251,10 @@ export default function AdminUsersPage() {
   // Cập nhật trạng thái khóa/đình chỉ
   const handleUpdateStatus = async (e) => {
     e.preventDefault();
-    if (!userDetail?.user?._id) return;
+    const targetUser = userDetail?.user;
+    if (!targetUser?._id || !canModerateUsers || !canModerateTargetUser(currentUser, targetUser)) {
+      return;
+    }
     if (suspendDuration !== 'unban' && !suspendReason.trim()) {
       Swal.fire('Thiếu thông tin', 'Vui lòng cung cấp lý do thực hiện hành động.', 'warning');
       return;
@@ -236,7 +281,7 @@ export default function AdminUsersPage() {
         suspendedUntil = d.toISOString();
       }
 
-      await updateAdminUserStatus(userDetail.user._id, {
+      await updateAdminUserStatus(targetUser._id, {
         isBanned,
         suspendedUntil,
         reason: suspendReason.trim()
@@ -245,17 +290,81 @@ export default function AdminUsersPage() {
       Swal.fire('Thành công', 'Cập nhật trạng thái tài khoản thành công.', 'success');
       
       // Reload details & user list
-      await handleOpenDetail(userDetail.user._id);
+      await handleOpenDetail(targetUser._id);
       fetchUsers();
     } catch (error) {
-      Swal.fire('Thất bại', error.response?.data?.message || 'Không thể cập nhật trạng thái.', 'error');
+      const errorCode = error.response?.data?.code;
+      const errorMessage =
+        (errorCode === 'LAST_SUPER_ADMIN_REQUIRED' && ROLE_ERROR_MESSAGES.LAST_SUPER_ADMIN_REQUIRED) ||
+        error.response?.data?.message ||
+        'Không thể cập nhật trạng thái.';
+      Swal.fire('Thất bại', errorMessage, 'error');
     } finally {
       setActionSubmitting(false);
     }
   };
 
+  const handleUpdateRole = async (e) => {
+    e.preventDefault();
+    const targetUser = userDetail?.user;
+    if (!targetUser?._id || !canManageRoles) return;
+
+    const actorId = currentUser?._id ?? currentUser?.id;
+    if (actorId && String(actorId) === String(targetUser._id)) {
+      Swal.fire('Không hợp lệ', ROLE_ERROR_MESSAGES.CANNOT_MODIFY_SELF, 'warning');
+      return;
+    }
+
+    if (!selectedRole || selectedRole === targetUser.role) return;
+
+    const currentLabel = ROLE_LABELS[targetUser.role] || targetUser.role;
+    const nextLabel = ROLE_LABELS[selectedRole] || selectedRole;
+
+    const { isConfirmed } = await Swal.fire({
+      title: 'Xác nhận thay đổi vai trò?',
+      text: `Chuyển vai trò của ${targetUser.fullName} từ "${currentLabel}" sang "${nextLabel}"?`,
+      icon: 'warning',
+      showCancelButton: true,
+      confirmButtonText: 'Xác nhận cập nhật',
+      cancelButtonText: 'Hủy',
+      confirmButtonColor: '#2563eb',
+    });
+
+    if (!isConfirmed) return;
+
+    try {
+      setRoleSubmitting(true);
+      await updateAdminUserRole(targetUser._id, {
+        role: selectedRole,
+        reason: roleReason.trim(),
+      });
+
+      Swal.fire('Thành công', 'Cập nhật vai trò tài khoản thành công.', 'success');
+      await handleOpenDetail(targetUser._id);
+      fetchUsers();
+    } catch (error) {
+      const errorCode = error.response?.data?.code;
+      const errorMessage =
+        ROLE_ERROR_MESSAGES[errorCode] ||
+        error.response?.data?.message ||
+        'Không thể cập nhật vai trò tài khoản.';
+      Swal.fire('Thất bại', errorMessage, 'error');
+    } finally {
+      setRoleSubmitting(false);
+    }
+  };
+
   const handleRequireReverification = async () => {
-    if (!userDetail?.user?._id) return;
+    const targetUser = userDetail?.user;
+    const actorId = currentUser?._id ?? currentUser?.id;
+    if (
+      !targetUser?._id ||
+      !canRevokeEkyc ||
+      targetUser.role !== ROLES.USER ||
+      (actorId && String(actorId) === String(targetUser._id))
+    ) {
+      return;
+    }
     const { isConfirmed, value: reason } = await Swal.fire({
       title: 'Yêu cầu xác minh lại eKYC?',
       text: 'Trạng thái xác thực danh tính của người dùng sẽ chuyển về Chưa xác thực và yêu cầu thực hiện lại eKYC khi phát hiện rủi ro.',
@@ -305,31 +414,57 @@ export default function AdminUsersPage() {
     return 'text-danger';
   };
 
+  const selectedUser = userDetail?.user || null;
+  const currentUserId = currentUser?._id ?? currentUser?.id;
+  const isSelfTarget = Boolean(
+    currentUserId && selectedUser?._id && String(currentUserId) === String(selectedUser._id)
+  );
+  const canModerateSelectedUser = Boolean(
+    selectedUser && canModerateUsers && canModerateTargetUser(currentUser, selectedUser)
+  );
+  const canRevokeSelectedUserEkyc = Boolean(
+    selectedUser &&
+      canRevokeEkyc &&
+      selectedUser.role === ROLES.USER &&
+      !isSelfTarget
+  );
+  const canManageSelectedUserRole = Boolean(
+    selectedUser && canManageRoles && !isSelfTarget
+  );
+
   return (
     <main className="admin-dashboard-page admin-shell-page">
       <AdminHero
         eyebrow="Quản trị hệ thống"
-        title="Quản lý thành viên & Nhật ký"
-        description="Tra cứu tài khoản, theo dõi điểm uy tín, thực hiện các biện pháp đình chỉ tài khoản và kiểm tra nhật ký hoạt động."
+        title={canReadAuditLogs ? 'Quản lý thành viên & Nhật ký' : 'Quản lý thành viên'}
+        description={
+          canReadAuditLogs
+            ? 'Tra cứu tài khoản, theo dõi điểm uy tín, thực hiện các biện pháp đình chỉ tài khoản và kiểm tra nhật ký hoạt động.'
+            : 'Tra cứu tài khoản và theo dõi điểm uy tín thành viên.'
+        }
       />
 
       {/* Tabs */}
       <section className="aup-tab-navigation">
         <button
+          type="button"
           className={`aup-tab-btn ${activeTab === 'users' ? 'is-active' : ''}`}
           onClick={() => setActiveTab('users')}
         >
           <i className="fas fa-users-cog"></i> Quản lý người dùng
         </button>
-        <button
-          className={`aup-tab-btn ${activeTab === 'audit' ? 'is-active' : ''}`}
-          onClick={() => setActiveTab('audit')}
-        >
-          <i className="fas fa-list-check"></i> Nhật ký hoạt động
-        </button>
+        {canReadAuditLogs && (
+          <button
+            type="button"
+            className={`aup-tab-btn ${activeTab === 'audit' ? 'is-active' : ''}`}
+            onClick={() => setActiveTab('audit')}
+          >
+            <i className="fas fa-list-check"></i> Nhật ký hoạt động
+          </button>
+        )}
       </section>
 
-      {activeTab === 'users' ? (
+      {activeTab === 'users' || !canReadAuditLogs ? (
         <>
           {/* Filters for Users */}
           <section className="aup-filter-panel">
@@ -802,196 +937,266 @@ export default function AdminUsersPage() {
                     </div>
 
                     {/* eKYC Reference - Read Only */}
-                    <div className="aup-card mb-4">
-                      <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
-                        <h5 className="aup-card-title mb-0">Hồ sơ định danh eKYC (CCCD)</h5>
-                        <div className="d-flex align-items-center gap-2">
-                          <span className={`aup-pill ${EKYC_CLASSES[userDetail.user.ekycStatus] || ''}`}>
-                            {EKYC_LABELS[userDetail.user.ekycStatus]}
-                          </span>
-                          {userDetail.user.ekycStatus === 'verified' && (
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-outline-danger"
-                              onClick={handleRequireReverification}
-                              disabled={actionSubmitting}
-                            >
-                              <i className="fas fa-redo-alt me-1" />
-                              Yêu cầu xác minh lại
-                            </button>
-                          )}
+                    {canReadEkyc && (
+                      <div className="aup-card mb-4">
+                        <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+                          <h5 className="aup-card-title mb-0">Hồ sơ định danh eKYC (CCCD)</h5>
+                          <div className="d-flex align-items-center gap-2">
+                            <span className={`aup-pill ${EKYC_CLASSES[userDetail.user.ekycStatus] || ''}`}>
+                              {EKYC_LABELS[userDetail.user.ekycStatus]}
+                            </span>
+                            {userDetail.user.ekycStatus === 'verified' && canRevokeSelectedUserEkyc && (
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-outline-danger"
+                                onClick={handleRequireReverification}
+                                disabled={actionSubmitting || roleSubmitting}
+                              >
+                                <i className="fas fa-redo-alt me-1" />
+                                Yêu cầu xác minh lại
+                              </button>
+                            )}
+                          </div>
                         </div>
-                      </div>
 
-                      <div className="row g-3">
-                        <div className="col-md-5">
-                          <div className="aup-data-item">
-                            <span className="aup-data-label">Số CCCD liên kết (Đã che bảo mật)</span>
-                            <strong className="aup-data-val text-secondary">
-                              {userDetail.ekycProfile?.idNumberMasked || userDetail.user.idCardNumber || 'Chưa cung cấp'}
-                            </strong>
-                          </div>
-                          <div className="aup-data-item mt-3">
-                            <span className="aup-data-label">Họ tên trên CCCD</span>
-                            <strong className="aup-data-val">
-                              {userDetail.ekycProfile?.fullName || userDetail.user.fullName || 'N/A'}
-                            </strong>
-                          </div>
-                          <div className="aup-data-item mt-3">
-                            <span className="aup-data-label">Số điện thoại liên hệ</span>
-                            <strong className="aup-data-val">{userDetail.user.phoneNumber || 'Chưa cung cấp'}</strong>
-                          </div>
-                        </div>
-                        <div className="col-md-7">
-                          <span className="aup-data-label mb-2 d-block">Thông tin kiểm chứng &amp; Bảo mật dữ liệu</span>
-                          {userDetail.ekycProfile ? (
-                            <div className="p-3 rounded border bg-light small">
-                              <div className="mb-1">
-                                <strong>Giấy tờ CCCD:</strong>{' '}
-                                {userDetail.ekycProfile.documentSpoofCheckPassed || userDetail.ekycProfile.spoofCheckPassed
-                                  ? 'Hợp lệ'
-                                  : 'Chưa xác nhận'}
-                              </div>
-                              <div className="mb-1">
-                                <strong>Xác thực khuôn mặt:</strong>{' '}
-                                {userDetail.ekycProfile.livenessVerified || userDetail.ekycProfile.faceMatchingVerified || userDetail.ekycProfile.faceMatchVerified
-                                  ? 'Đã xác thực'
-                                  : 'Chưa xác thực'}
-                              </div>
-                              <div className="mb-1">
-                                <strong>Hiệu lực CCCD:</strong> {userDetail.ekycProfile.expiryRaw || 'N/A'}
-                              </div>
-                              <div className="text-muted mt-2">
-                                <i className="fas fa-shield-alt me-1 text-success" />
-                                Thông tin định danh được mã hóa bảo mật theo tiêu chuẩn hệ thống.
-                              </div>
-                            </div>
-                          ) : (
-                            <div className="d-flex gap-2 flex-wrap">
-                              {userDetail.user.idCardImages && userDetail.user.idCardImages.length > 0 ? (
-                                userDetail.user.idCardImages.map((img, index) => (
-                                  <a
-                                    key={index}
-                                    href={img}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="aup-cccd-img-wrap"
-                                    title="Nhấn để xem ảnh lớn"
-                                  >
-                                    <img src={img} alt={`CCCD ${index + 1}`} />
-                                    <span className="aup-zoom-hint"><i className="fas fa-magnifying-glass-plus"></i></span>
-                                  </a>
-                                ))
-                              ) : (
-                                <div className="aup-empty-cccd text-muted text-center py-4 w-100">
-                                  <i className="fas fa-id-card fs-4 d-block mb-1"></i>
-                                  Chưa có hồ sơ xác minh danh tính.
-                                </div>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Lock & Suspend Section */}
-                    <div className="aup-card mb-4 aup-card--alert">
-                      <h5 className="aup-card-title text-danger">Chế tài & Đình chỉ tài khoản</h5>
-                      <form onSubmit={handleUpdateStatus}>
                         <div className="row g-3">
                           <div className="col-md-5">
-                            <div className="aup-field mb-0">
-                              <label className="aup-label">Thời gian đình chỉ</label>
-                              <CustomSelect
-                                variant="compact"
-                                value={suspendDuration}
-                                onChange={(val) => setSuspendDuration(val)}
-                                options={SUSPEND_DURATION_OPTIONS}
-                                ariaLabel="Thời gian đình chỉ"
-                              />
+                            <div className="aup-data-item">
+                              <span className="aup-data-label">Số CCCD liên kết (Đã che bảo mật)</span>
+                              <strong className="aup-data-val text-secondary">
+                                {userDetail.ekycProfile?.idNumberMasked || userDetail.user.idCardNumber || 'Chưa cung cấp'}
+                              </strong>
+                            </div>
+                            <div className="aup-data-item mt-3">
+                              <span className="aup-data-label">Họ tên trên CCCD</span>
+                              <strong className="aup-data-val">
+                                {userDetail.ekycProfile?.fullName || userDetail.user.fullName || 'N/A'}
+                              </strong>
+                            </div>
+                            <div className="aup-data-item mt-3">
+                              <span className="aup-data-label">Số điện thoại liên hệ</span>
+                              <strong className="aup-data-val">{userDetail.user.phoneNumber || 'Chưa cung cấp'}</strong>
                             </div>
                           </div>
-                          
                           <div className="col-md-7">
-                            <div className="aup-field mb-0">
-                              <label className="aup-label">Lý do chế tài (Bắt buộc nếu khóa)</label>
-                              <textarea
-                                className="aup-input aup-textarea"
-                                rows="1"
-                                placeholder="Nhập lý do chi tiết..."
-                                value={suspendReason}
-                                onChange={(e) => setSuspendReason(e.target.value)}
-                              ></textarea>
-                            </div>
+                            <span className="aup-data-label mb-2 d-block">Thông tin kiểm chứng &amp; Bảo mật dữ liệu</span>
+                            {userDetail.ekycProfile ? (
+                              <div className="p-3 rounded border bg-light small">
+                                <div className="mb-1">
+                                  <strong>Giấy tờ CCCD:</strong>{' '}
+                                  {userDetail.ekycProfile.documentSpoofCheckPassed || userDetail.ekycProfile.spoofCheckPassed
+                                    ? 'Hợp lệ'
+                                    : 'Chưa xác nhận'}
+                                </div>
+                                <div className="mb-1">
+                                  <strong>Xác thực khuôn mặt:</strong>{' '}
+                                  {userDetail.ekycProfile.livenessVerified || userDetail.ekycProfile.faceMatchingVerified || userDetail.ekycProfile.faceMatchVerified
+                                    ? 'Đã xác thực'
+                                    : 'Chưa xác thực'}
+                                </div>
+                                <div className="mb-1">
+                                  <strong>Hiệu lực CCCD:</strong> {userDetail.ekycProfile.expiryRaw || 'N/A'}
+                                </div>
+                                <div className="text-muted mt-2">
+                                  <i className="fas fa-shield-alt me-1 text-success" />
+                                  Thông tin định danh được mã hóa bảo mật theo tiêu chuẩn hệ thống.
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="d-flex gap-2 flex-wrap">
+                                {userDetail.user.idCardImages && userDetail.user.idCardImages.length > 0 ? (
+                                  userDetail.user.idCardImages.map((img, index) => (
+                                    <a
+                                      key={index}
+                                      href={img}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="aup-cccd-img-wrap"
+                                      title="Nhấn để xem ảnh lớn"
+                                    >
+                                      <img src={img} alt={`CCCD ${index + 1}`} />
+                                      <span className="aup-zoom-hint"><i className="fas fa-magnifying-glass-plus"></i></span>
+                                    </a>
+                                  ))
+                                ) : (
+                                  <div className="aup-empty-cccd text-muted text-center py-4 w-100">
+                                    <i className="fas fa-id-card fs-4 d-block mb-1"></i>
+                                    Chưa có hồ sơ xác minh danh tính.
+                                  </div>
+                                )}
+                              </div>
+                            )}
                           </div>
                         </div>
+                      </div>
+                    )}
 
-                        <div className="d-flex justify-content-end mt-3">
-                          <button
-                            type="submit"
-                            className={`aup-btn ${suspendDuration === 'unban' ? 'aup-btn--success' : 'aup-btn--danger'}`}
-                            disabled={actionSubmitting}
-                          >
-                            {actionSubmitting ? (
-                              <span>Đang cập nhật...</span>
-                            ) : (
-                              <>
-                                <i className={suspendDuration === 'unban' ? 'fas fa-unlock' : 'fas fa-gavel'}></i>{' '}
-                                {suspendDuration === 'unban' ? 'Mở khóa tài khoản' : 'Áp dụng kỷ luật'}
-                              </>
-                            )}
-                          </button>
+                    {/* Role Management Section - Super Admin only */}
+                    {canManageSelectedUserRole && (
+                      <div className="aup-card mb-4 aup-card--role">
+                        <div className="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
+                          <h5 className="aup-card-title mb-0">
+                            <i className="fas fa-user-shield text-primary"></i> Thay đổi vai trò tài khoản
+                          </h5>
+                          <span className={`aup-role-badge aup-role-badge--${selectedUser.role}`}>
+                            Hiện tại: {ROLE_LABELS[selectedUser.role] || selectedUser.role}
+                          </span>
                         </div>
-                      </form>
-                    </div>
+                        <p className="text-muted text-xs mb-3">
+                          Phân quyền vai trò nội bộ hoặc chuyển đổi về người dùng P2P.
+                        </p>
+                        <form onSubmit={handleUpdateRole}>
+                          <div className="row g-3">
+                            <div className="col-md-5">
+                              <div className="aup-field mb-0">
+                                <label className="aup-label">Vai trò mới</label>
+                                <CustomSelect
+                                  variant="compact"
+                                  value={selectedRole}
+                                  onChange={(val) => setSelectedRole(val)}
+                                  options={ROLE_OPTIONS}
+                                  disabled={roleSubmitting || actionSubmitting}
+                                  ariaLabel="Chọn vai trò mới"
+                                />
+                              </div>
+                            </div>
+
+                            <div className="col-md-7">
+                              <div className="aup-field mb-0">
+                                <label className="aup-label">Lý do thay đổi (Tùy chọn)</label>
+                                <input
+                                  type="text"
+                                  className="aup-input"
+                                  placeholder="Nhập lý do phân quyền hoặc điều chuyển..."
+                                  value={roleReason}
+                                  onChange={(e) => setRoleReason(e.target.value)}
+                                  disabled={roleSubmitting || actionSubmitting}
+                                />
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="d-flex justify-content-end mt-3">
+                            <button
+                              type="submit"
+                              className="aup-btn aup-btn--primary"
+                              disabled={roleSubmitting || actionSubmitting || selectedRole === selectedUser.role}
+                            >
+                              {roleSubmitting ? (
+                                <span>Đang cập nhật...</span>
+                              ) : (
+                                <>
+                                  <i className="fas fa-user-tag"></i> Cập nhật vai trò
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        </form>
+                      </div>
+                    )}
+
+                    {/* Lock & Suspend Section */}
+                    {canModerateSelectedUser && (
+                      <div className="aup-card mb-4 aup-card--alert">
+                        <h5 className="aup-card-title text-danger">Chế tài & Đình chỉ tài khoản</h5>
+                        <form onSubmit={handleUpdateStatus}>
+                          <div className="row g-3">
+                            <div className="col-md-5">
+                              <div className="aup-field mb-0">
+                                <label className="aup-label">Thời gian đình chỉ</label>
+                                <CustomSelect
+                                  variant="compact"
+                                  value={suspendDuration}
+                                  onChange={(val) => setSuspendDuration(val)}
+                                  options={SUSPEND_DURATION_OPTIONS}
+                                  ariaLabel="Thời gian đình chỉ"
+                                />
+                              </div>
+                            </div>
+                            
+                            <div className="col-md-7">
+                              <div className="aup-field mb-0">
+                                <label className="aup-label">Lý do chế tài (Bắt buộc nếu khóa)</label>
+                                <textarea
+                                  className="aup-input aup-textarea"
+                                  rows="1"
+                                  placeholder="Nhập lý do chi tiết..."
+                                  value={suspendReason}
+                                  onChange={(e) => setSuspendReason(e.target.value)}
+                                ></textarea>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="d-flex justify-content-end mt-3">
+                            <button
+                              type="submit"
+                              className={`aup-btn ${suspendDuration === 'unban' ? 'aup-btn--success' : 'aup-btn--danger'}`}
+                              disabled={actionSubmitting || roleSubmitting}
+                            >
+                              {actionSubmitting ? (
+                                <span>Đang cập nhật...</span>
+                              ) : (
+                                <>
+                                  <i className={suspendDuration === 'unban' ? 'fas fa-unlock' : 'fas fa-gavel'}></i>{' '}
+                                  {suspendDuration === 'unban' ? 'Mở khóa tài khoản' : 'Áp dụng kỷ luật'}
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        </form>
+                      </div>
+                    )}
 
                     {/* Personal Audit History */}
-                    <div className="aup-card">
-                      <h5 className="aup-card-title">Nhật ký thay đổi tài khoản này</h5>
-                      <div className="aup-mini-table-wrap">
-                        <table className="aup-mini-table">
-                          <thead>
-                            <tr>
-                              <th>Thời gian</th>
-                              <th>Người thực hiện</th>
-                              <th>Hành động</th>
-                              <th>Lý do</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {userDetail.auditLogs && userDetail.auditLogs.length > 0 ? (
-                              userDetail.auditLogs.map((log) => (
-                                <tr key={log._id}>
-                                  <td className="text-nowrap text-muted text-xs">
-                                    {new Date(log.createdAt).toLocaleString('vi-VN')}
-                                  </td>
-                                  <td>
-                                    <strong>{log.actorId?.fullName || 'Hệ thống'}</strong>
-                                    <span className="d-block text-xxs text-muted">{log.actorId?.email}</span>
-                                  </td>
-                                  <td>
-                                    <span className="aup-action-tag text-xs">
-                                      {ACTION_MAP[log.action] || log.action}
-                                    </span>
-                                  </td>
-                                  <td>
-                                    <span className="aup-mini-log-reason" title={log.reason}>
-                                      {log.reason || '-'}
-                                    </span>
+                    {canReadAuditLogs && (
+                      <div className="aup-card">
+                        <h5 className="aup-card-title">Nhật ký thay đổi tài khoản này</h5>
+                        <div className="aup-mini-table-wrap">
+                          <table className="aup-mini-table">
+                            <thead>
+                              <tr>
+                                <th>Thời gian</th>
+                                <th>Người thực hiện</th>
+                                <th>Hành động</th>
+                                <th>Lý do</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {userDetail.auditLogs && userDetail.auditLogs.length > 0 ? (
+                                userDetail.auditLogs.map((log) => (
+                                  <tr key={log._id}>
+                                    <td className="text-nowrap text-muted text-xs">
+                                      {new Date(log.createdAt).toLocaleString('vi-VN')}
+                                    </td>
+                                    <td>
+                                      <strong>{log.actorId?.fullName || 'Hệ thống'}</strong>
+                                      <span className="d-block text-xxs text-muted">{log.actorId?.email}</span>
+                                    </td>
+                                    <td>
+                                      <span className="aup-action-tag text-xs">
+                                        {ACTION_MAP[log.action] || log.action}
+                                      </span>
+                                    </td>
+                                    <td>
+                                      <span className="aup-mini-log-reason" title={log.reason}>
+                                        {log.reason || '-'}
+                                      </span>
+                                    </td>
+                                  </tr>
+                                ))
+                              ) : (
+                                <tr>
+                                  <td colSpan="4" className="text-center text-muted py-3 text-xs">
+                                    Chưa ghi nhận sự kiện hệ thống nào đối với tài khoản này.
                                   </td>
                                 </tr>
-                              ))
-                            ) : (
-                              <tr>
-                                <td colSpan="4" className="text-center text-muted py-3 text-xs">
-                                  Chưa ghi nhận sự kiện hệ thống nào đối với tài khoản này.
-                                </td>
-                              </tr>
-                            )}
-                          </tbody>
-                        </table>
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
                       </div>
-                    </div>
+                    )}
                   </div>
                 </>
               )

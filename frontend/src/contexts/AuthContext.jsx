@@ -1,5 +1,11 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { api } from '../services/api';
+import {
+  getPermissions,
+  hasPermission as checkPermission,
+  hasAnyPermission as checkAnyPermission,
+  isStaffUser,
+} from '../utils/rbac';
 
 const AuthContext = createContext();
 const TOKEN_KEY = 'token';
@@ -60,10 +66,31 @@ export function AuthProvider({ children }) {
     setUser((prev) => (prev && userData ? { ...prev, ...userData } : userData));
   };
 
+  const permissions = getPermissions(user);
+  const isStaff = isStaffUser(user);
+
+  const hasPermission = (userOrPermission, maybePermission) => {
+    if (maybePermission !== undefined) {
+      return checkPermission(userOrPermission, maybePermission);
+    }
+    return checkPermission(user, userOrPermission);
+  };
+
+  const hasAnyPermission = (userOrPermissions, maybePermissions) => {
+    if (maybePermissions !== undefined) {
+      return checkAnyPermission(userOrPermissions, maybePermissions);
+    }
+    return checkAnyPermission(user, userOrPermissions);
+  };
+
   const value = {
     user,
     token,
     isLoggedIn: !!user,
+    isStaff,
+    permissions,
+    hasPermission,
+    hasAnyPermission,
     loading,
     login: loginAction,
     logout: logoutAction,

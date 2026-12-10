@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import apiService from '../../services/api';
 import CustomSelect from '../Common/CustomSelect';
+import { PERMISSIONS, ROLE_LABELS, hasPermission, isStaffUser } from '../../utils/rbac';
 // Import file layout.css
 import '../../styles/layout.css';
 
@@ -19,6 +20,50 @@ function Header() {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isMobileCatOpen, setIsMobileCatOpen] = useState(false);
   const [isMobileSupportOpen, setIsMobileSupportOpen] = useState(false);
+
+  const isStaff = isStaffUser(user);
+
+  const adminLinks = useMemo(() => {
+    const items = [
+      {
+        to: '/admin/dashboard',
+        icon: 'fas fa-chart-line',
+        desktopLabel: 'Tổng quan admin',
+        mobileLabel: 'Tổng quan',
+        permission: PERMISSIONS.DASHBOARD_READ,
+      },
+      {
+        to: '/admin/users',
+        icon: 'fas fa-users',
+        desktopLabel: 'Quản lý người dùng',
+        mobileLabel: 'Người dùng',
+        permission: PERMISSIONS.USERS_READ_BASIC,
+      },
+      {
+        to: '/admin/items',
+        icon: 'fas fa-boxes',
+        desktopLabel: 'Quản lý sản phẩm',
+        mobileLabel: 'Sản phẩm',
+        permission: PERMISSIONS.ITEMS_READ_ALL,
+      },
+      {
+        to: '/admin/item-reports',
+        icon: 'fas fa-flag',
+        desktopLabel: 'Báo cáo sản phẩm',
+        mobileLabel: 'Báo cáo',
+        permission: PERMISSIONS.ITEM_REPORTS_READ,
+      },
+      {
+        to: '/admin/disputes',
+        icon: 'fas fa-gavel',
+        desktopLabel: 'Xử lý tranh chấp',
+        mobileLabel: 'Xử lý tranh chấp',
+        mobileWide: true,
+        permission: PERMISSIONS.DISPUTES_READ,
+      },
+    ];
+    return items.filter((item) => hasPermission(user, item.permission));
+  }, [user]);
 
   const categoryOptions = useMemo(
     () => [
@@ -48,7 +93,7 @@ function Header() {
   }, []);
 
   useEffect(() => {
-    if (!isLoggedIn) {
+    if (!isLoggedIn || isStaff) {
       setRentalBadgeCount(0);
       return;
     }
@@ -78,7 +123,7 @@ function Header() {
     };
 
     fetchRentalBadgeCount();
-  }, [isLoggedIn, user?._id, location.pathname, location.search]);
+  }, [isLoggedIn, isStaff, user?._id, location.pathname, location.search]);
 
   const handleLogout = () => {
     logout();
@@ -194,7 +239,7 @@ function Header() {
 
           {/* Favorites & Cart & User Header Actions */}
           <div className="col-lg-3 col-xl-3 text-end d-flex align-items-center justify-content-end gap-2 header-actions-container">
-            {isLoggedIn && (
+            {isLoggedIn && !isStaff && (
               <>
                 {/* Nút yêu thích nhanh */}
                 <Link to="/favorites" className="text-decoration-none fav-link header-action-btn d-inline-flex align-items-center" title="Sản phẩm yêu thích">
@@ -263,66 +308,58 @@ function Header() {
                         <p className="mb-0 text-muted fs-7">Xin chào,</p>
                         <div className="d-flex align-items-center gap-2">
                           <h6 className="mb-0 text-dark fw-bold text-truncate">{user.fullName}</h6>
-                          {user.role === 'admin' && (
-                            <span className="dropdown-admin-badge">Admin</span>
+                          {isStaff && (
+                            <span className="dropdown-admin-badge">{ROLE_LABELS[user.role] || user.role}</span>
                           )}
                         </div>
                       </div>
                     </div>
 
-                    <hr className="dropdown-divider mx-3 my-2" />
-                    <div className="dropdown-section-label">Hoạt động thuê &amp; cho thuê</div>
-                    <Link to="/my-rentals" className="dropdown-item custom-dropdown-item">
-                      <i className="fas fa-clipboard-list me-2 item-icon text-primary"></i>
-                      <span className="flex-grow-1">Quản lý đơn thuê</span>
-                      {rentalBadgeCount > 0 && (
-                        <span className="badge rounded-pill bg-danger ms-2">{rentalBadgeCount}</span>
-                      )}
-                    </Link>
-                    <Link to="/post-item" className="dropdown-item custom-dropdown-item">
-                      <i className="fas fa-plus-circle me-2 item-icon text-warning"></i>
-                      <span>Đăng đồ cho thuê</span>
-                    </Link>
-                    <Link to="/financial-dashboard" className="dropdown-item custom-dropdown-item">
-                      <i className="fas fa-wallet me-2 item-icon text-success"></i>
-                      <span>Tài chính &amp; Doanh thu</span>
-                    </Link>
+                    {!isStaff && (
+                      <>
+                        <hr className="dropdown-divider mx-3 my-2" />
+                        <div className="dropdown-section-label">Hoạt động thuê &amp; cho thuê</div>
+                        <Link to="/my-rentals" className="dropdown-item custom-dropdown-item">
+                          <i className="fas fa-clipboard-list me-2 item-icon text-primary"></i>
+                          <span className="flex-grow-1">Quản lý đơn thuê</span>
+                          {rentalBadgeCount > 0 && (
+                            <span className="badge rounded-pill bg-danger ms-2">{rentalBadgeCount}</span>
+                          )}
+                        </Link>
+                        <Link to="/post-item" className="dropdown-item custom-dropdown-item">
+                          <i className="fas fa-plus-circle me-2 item-icon text-warning"></i>
+                          <span>Đăng đồ cho thuê</span>
+                        </Link>
+                        <Link to="/financial-dashboard" className="dropdown-item custom-dropdown-item">
+                          <i className="fas fa-wallet me-2 item-icon text-success"></i>
+                          <span>Tài chính &amp; Doanh thu</span>
+                        </Link>
+                      </>
+                    )}
 
                     <hr className="dropdown-divider mx-3 my-2" />
                     <div className="dropdown-section-label">Cá nhân</div>
-                    <Link to="/favorites" className="dropdown-item custom-dropdown-item">
-                      <i className="fas fa-heart me-2 item-icon text-danger"></i>
-                      <span>Sản phẩm yêu thích</span>
-                    </Link>
+                    {!isStaff && (
+                      <Link to="/favorites" className="dropdown-item custom-dropdown-item">
+                        <i className="fas fa-heart me-2 item-icon text-danger"></i>
+                        <span>Sản phẩm yêu thích</span>
+                      </Link>
+                    )}
                     <Link to="/account" className="dropdown-item custom-dropdown-item">
                       <i className="fas fa-user-cog me-2 item-icon"></i>
                       <span>Tài khoản của tôi</span>
                     </Link>
 
-                    {user.role === 'admin' && (
+                    {adminLinks.length > 0 && (
                       <>
                         <hr className="dropdown-divider mx-3 my-2" />
                         <div className="dropdown-section-label">Quản trị hệ thống</div>
-                        <Link to="/admin/dashboard" className="dropdown-item custom-dropdown-item">
-                          <i className="fas fa-chart-line me-2 item-icon"></i>
-                          <span>Tổng quan admin</span>
-                        </Link>
-                        <Link to="/admin/users" className="dropdown-item custom-dropdown-item">
-                          <i className="fas fa-users me-2 item-icon"></i>
-                          <span>Quản lý người dùng</span>
-                        </Link>
-                        <Link to="/admin/items" className="dropdown-item custom-dropdown-item">
-                          <i className="fas fa-boxes me-2 item-icon"></i>
-                          <span>Quản lý sản phẩm</span>
-                        </Link>
-                        <Link to="/admin/item-reports" className="dropdown-item custom-dropdown-item">
-                          <i className="fas fa-flag me-2 item-icon"></i>
-                          <span>Báo cáo sản phẩm</span>
-                        </Link>
-                        <Link to="/admin/disputes" className="dropdown-item custom-dropdown-item">
-                          <i className="fas fa-gavel me-2 item-icon"></i>
-                          <span>Xử lý tranh chấp</span>
-                        </Link>
+                        {adminLinks.map((item) => (
+                          <Link key={item.to} to={item.to} className="dropdown-item custom-dropdown-item">
+                            <i className={`${item.icon} me-2 item-icon`}></i>
+                            <span>{item.desktopLabel}</span>
+                          </Link>
+                        ))}
                       </>
                     )}
 
@@ -414,25 +451,29 @@ function Header() {
               <div className="d-flex d-lg-none align-items-center gap-2 ms-auto mobile-header-actions">
                 {isLoggedIn && user ? (
                   <>
-                    <Link
-                      to="/favorites"
-                      className="mobile-icon-btn"
-                      title="Sản phẩm yêu thích"
-                      aria-label="Sản phẩm yêu thích"
-                    >
-                      <i className="fas fa-heart"></i>
-                    </Link>
-                    <Link
-                      to="/my-rentals"
-                      className="mobile-icon-btn position-relative"
-                      title="Quản lý đơn thuê"
-                      aria-label="Quản lý đơn thuê"
-                    >
-                      <i className="fas fa-shopping-cart"></i>
-                      {rentalBadgeCount > 0 && (
-                        <span className="mobile-icon-badge">{rentalBadgeCount}</span>
-                      )}
-                    </Link>
+                    {!isStaff && (
+                      <>
+                        <Link
+                          to="/favorites"
+                          className="mobile-icon-btn"
+                          title="Sản phẩm yêu thích"
+                          aria-label="Sản phẩm yêu thích"
+                        >
+                          <i className="fas fa-heart"></i>
+                        </Link>
+                        <Link
+                          to="/my-rentals"
+                          className="mobile-icon-btn position-relative"
+                          title="Quản lý đơn thuê"
+                          aria-label="Quản lý đơn thuê"
+                        >
+                          <i className="fas fa-shopping-cart"></i>
+                          {rentalBadgeCount > 0 && (
+                            <span className="mobile-icon-badge">{rentalBadgeCount}</span>
+                          )}
+                        </Link>
+                      </>
+                    )}
                     <Link
                       to="/account"
                       className="mobile-avatar-btn"
@@ -538,69 +579,71 @@ function Header() {
                         </div>
                         <div className="min-w-0">
                           <small>Xin chào,</small>
-                          <div className="mobile-auth-user-name text-truncate">{user.fullName}</div>
+                          <div className="d-flex align-items-center gap-2">
+                            <div className="mobile-auth-user-name text-truncate">{user.fullName}</div>
+                            {isStaff && (
+                              <span className="dropdown-admin-badge">{ROLE_LABELS[user.role] || user.role}</span>
+                            )}
+                          </div>
                         </div>
                       </div>
 
-                      <div className="mobile-account-group">
-                        <div className="mobile-admin-label">Hoạt động thuê &amp; cho thuê</div>
-                        <div className="mobile-account-grid">
-                          <Link to="/my-rentals" className="mobile-account-link">
-                            <i className="fas fa-clipboard-list"></i>
-                            <span>Đơn thuê</span>
-                            {rentalBadgeCount > 0 && (
-                              <span className="badge rounded-pill bg-danger ms-auto">{rentalBadgeCount}</span>
-                            )}
-                          </Link>
-                          <Link to="/post-item" className="mobile-account-link">
-                            <i className="fas fa-plus-circle"></i>
-                            <span>Đăng đồ</span>
-                          </Link>
-                          <Link to="/financial-dashboard" className="mobile-account-link mobile-account-link--wide">
-                            <i className="fas fa-wallet"></i>
-                            <span>Tài chính &amp; Doanh thu</span>
-                          </Link>
+                      {!isStaff && (
+                        <div className="mobile-account-group">
+                          <div className="mobile-admin-label">Hoạt động thuê &amp; cho thuê</div>
+                          <div className="mobile-account-grid">
+                            <Link to="/my-rentals" className="mobile-account-link">
+                              <i className="fas fa-clipboard-list"></i>
+                              <span>Đơn thuê</span>
+                              {rentalBadgeCount > 0 && (
+                                <span className="badge rounded-pill bg-danger ms-auto">{rentalBadgeCount}</span>
+                              )}
+                            </Link>
+                            <Link to="/post-item" className="mobile-account-link">
+                              <i className="fas fa-plus-circle"></i>
+                              <span>Đăng đồ</span>
+                            </Link>
+                            <Link to="/financial-dashboard" className="mobile-account-link mobile-account-link--wide">
+                              <i className="fas fa-wallet"></i>
+                              <span>Tài chính &amp; Doanh thu</span>
+                            </Link>
+                          </div>
                         </div>
-                      </div>
+                      )}
 
                       <div className="mobile-admin-links">
                         <div className="mobile-admin-label">Cá nhân</div>
                         <div className="mobile-account-grid">
-                          <Link to="/favorites" className="mobile-account-link">
-                            <i className="fas fa-heart"></i>
-                            <span>Yêu thích</span>
-                          </Link>
-                          <Link to="/account" className="mobile-account-link">
+                          {!isStaff && (
+                            <Link to="/favorites" className="mobile-account-link">
+                              <i className="fas fa-heart"></i>
+                              <span>Yêu thích</span>
+                            </Link>
+                          )}
+                          <Link
+                            to="/account"
+                            className={`mobile-account-link${isStaff ? ' mobile-account-link--wide' : ''}`}
+                          >
                             <i className="fas fa-user-cog"></i>
                             <span>Tài khoản</span>
                           </Link>
                         </div>
                       </div>
 
-                      {user.role === 'admin' && (
+                      {adminLinks.length > 0 && (
                         <div className="mobile-admin-links">
                           <div className="mobile-admin-label">Quản trị hệ thống</div>
                           <div className="mobile-account-grid">
-                            <Link to="/admin/dashboard" className="mobile-account-link">
-                              <i className="fas fa-chart-line"></i>
-                              <span>Tổng quan</span>
-                            </Link>
-                            <Link to="/admin/users" className="mobile-account-link">
-                              <i className="fas fa-users"></i>
-                              <span>Người dùng</span>
-                            </Link>
-                            <Link to="/admin/items" className="mobile-account-link">
-                              <i className="fas fa-boxes"></i>
-                              <span>Sản phẩm</span>
-                            </Link>
-                            <Link to="/admin/item-reports" className="mobile-account-link">
-                              <i className="fas fa-flag"></i>
-                              <span>Báo cáo</span>
-                            </Link>
-                            <Link to="/admin/disputes" className="mobile-account-link mobile-account-link--wide">
-                              <i className="fas fa-gavel"></i>
-                              <span>Xử lý tranh chấp</span>
-                            </Link>
+                            {adminLinks.map((item) => (
+                              <Link
+                                key={item.to}
+                                to={item.to}
+                                className={`mobile-account-link${item.mobileWide ? ' mobile-account-link--wide' : ''}`}
+                              >
+                                <i className={item.icon}></i>
+                                <span>{item.mobileLabel}</span>
+                              </Link>
+                            ))}
                           </div>
                         </div>
                       )}

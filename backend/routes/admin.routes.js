@@ -4,6 +4,7 @@ const router = express.Router();
 const {
   getAllUsers,
   updateUserStatus,
+  updateUserRole,
   requireUserEkycReverification,
   getAdminUserDetail,
   getAdminAuditLogs,
@@ -18,44 +19,36 @@ const {
   getItemReports,
   resolveItemReport
 } = require('../controllers/admin.controller');
-const { protect, admin } = require('../middleware/auth.middleware');
+const { protect, requirePermission } = require('../middleware/auth.middleware');
+const { PERMISSIONS } = require('../constants/rbac.constant');
 
-// Tất cả các route admin đều cần protect và check admin
-router.use(protect, admin);
+// Tất cả các route admin đều cần đăng nhập trước khi kiểm tra permission chi tiết
+router.use(protect);
 
-// GET /api/admin/users
-router.get('/users', getAllUsers);
+// User management
+router.get('/users', requirePermission(PERMISSIONS.USERS_READ_BASIC), getAllUsers);
+router.get('/users/:id', requirePermission(PERMISSIONS.USERS_READ_BASIC), getAdminUserDetail);
+router.patch('/users/:id/status', requirePermission(PERMISSIONS.USERS_MODERATE), updateUserStatus);
+router.patch('/users/:id/role', requirePermission(PERMISSIONS.ROLES_MANAGE), updateUserRole);
+router.patch('/users/:id/require-ekyc', requirePermission(PERMISSIONS.USERS_EKYC_REVOKE), requireUserEkycReverification);
 
-// GET /api/admin/users/:id
-router.get('/users/:id', getAdminUserDetail);
-
-// PATCH /api/admin/users/:id/status
-router.patch('/users/:id/status', updateUserStatus);
-
-// PATCH /api/admin/users/:id/require-ekyc
-router.patch('/users/:id/require-ekyc', requireUserEkycReverification);
-
-// GET /api/admin/audit-logs
-router.get('/audit-logs', getAdminAuditLogs);
+// Audit logs
+router.get('/audit-logs', requirePermission(PERMISSIONS.AUDIT_LOGS_READ), getAdminAuditLogs);
 
 // Dashboard APIs
-router.get('/dashboard/overview', getDashboardOverview);
-router.get('/dashboard/charts', getDashboardCharts);
-router.get('/dashboard/top-items', getTopItems);
-router.get('/dashboard/top-users', getTopUsers);
+router.get('/dashboard/overview', requirePermission(PERMISSIONS.DASHBOARD_READ), getDashboardOverview);
+router.get('/dashboard/charts', requirePermission(PERMISSIONS.DASHBOARD_READ), getDashboardCharts);
+router.get('/dashboard/top-items', requirePermission(PERMISSIONS.DASHBOARD_READ), getTopItems);
+router.get('/dashboard/top-users', requirePermission(PERMISSIONS.DASHBOARD_READ), getTopUsers);
 
 // Item report management
-router.get('/item-reports', getItemReports);
-router.patch('/item-reports/:reportId/resolve', resolveItemReport);
+router.get('/item-reports', requirePermission(PERMISSIONS.ITEM_REPORTS_READ), getItemReports);
+router.patch('/item-reports/:reportId/resolve', requirePermission(PERMISSIONS.ITEM_REPORTS_RESOLVE), resolveItemReport);
 
 // Admin item management
-router.get('/items', getAdminItems);
-router.get('/items/:id', getAdminItemDetail);
-
-// PATCH /api/admin/items/:id/status
-router.patch('/items/:id/status', updateItemStatus);
-
-// PATCH /api/admin/items/:id/feature
-router.patch('/items/:id/feature', updateItemFeature);
+router.get('/items', requirePermission(PERMISSIONS.ITEMS_READ_ALL), getAdminItems);
+router.get('/items/:id', requirePermission(PERMISSIONS.ITEMS_READ_ALL), getAdminItemDetail);
+router.patch('/items/:id/status', requirePermission(PERMISSIONS.ITEMS_MODERATE), updateItemStatus);
+router.patch('/items/:id/feature', requirePermission(PERMISSIONS.ITEMS_MODERATE), updateItemFeature);
 
 module.exports = router;

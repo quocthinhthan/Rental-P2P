@@ -4,6 +4,7 @@ import { useForm } from 'react-hook-form';
 import apiService from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
 import DesktopEkycPanel from '../components/Ekyc/DesktopEkycPanel';
+import { ROLE_LABELS, isStaffUser } from '../utils/rbac';
 import Swal from 'sweetalert2';
 import '../styles/AccountPage.css';
 
@@ -23,7 +24,9 @@ function AccountPage() {
   const uploadedAvatarUrl = useRef('');
   const displayedAvatar = avatarPreview || user?.avatarUrl;
 
-  const isVerified = user?.ekycStatus === 'verified'
+  const isStaff = isStaffUser(user);
+  const staffRoleLabel = ROLE_LABELS[user?.role] || user?.role;
+  const isVerified = !isStaff && user?.ekycStatus === 'verified'
     && (!user?.ekycExpiresAt || new Date(user.ekycExpiresAt) > new Date());
 
   useEffect(() => {
@@ -70,11 +73,13 @@ function AccountPage() {
         fullName: data.fullName,
         phoneNumber: data.phoneNumber,
         address: data.address,
-        bankAccount: {
-          bankName: data.bankAccount?.bankName || '',
-          accountNumber: data.bankAccount?.accountNumber || '',
-          accountHolder: data.bankAccount?.accountHolder || ''
-        }
+        ...(isStaff ? {} : {
+          bankAccount: {
+            bankName: data.bankAccount?.bankName || '',
+            accountNumber: data.bankAccount?.accountNumber || '',
+            accountHolder: data.bankAccount?.accountHolder || ''
+          }
+        })
       };
 
       if (avatarFile) {
@@ -147,10 +152,17 @@ function AccountPage() {
                 <div className="acc-user-email mb-3">{user?.email}</div>
 
                 <div className="d-flex justify-content-center mb-3">
-                  <span className={`acc-status-badge ${isVerified ? 'verified' : 'unverified'}`}>
-                    <i className={`fas ${isVerified ? 'fa-shield-alt' : 'fa-clock'}`} />
-                    {isVerified ? 'Đã xác thực eKYC' : 'Chưa xác thực'}
-                  </span>
+                  {isStaff ? (
+                    <span className="acc-status-badge verified">
+                      <i className="fas fa-user-shield" />
+                      Nhân sự nội bộ: {staffRoleLabel}
+                    </span>
+                  ) : (
+                    <span className={`acc-status-badge ${isVerified ? 'verified' : 'unverified'}`}>
+                      <i className={`fas ${isVerified ? 'fa-shield-alt' : 'fa-clock'}`} />
+                      {isVerified ? 'Đã xác thực eKYC' : 'Chưa xác thực'}
+                    </span>
+                  )}
                 </div>
 
                 {user?.phoneNumber && (
@@ -166,12 +178,21 @@ function AccountPage() {
                 )}
 
                 <div className="acc-sidebar-info mt-3">
-                  <div><i className="fas fa-info-circle" />Cập nhật thông tin để tăng uy tín khi thuê/cho thuê trên nền tảng.</div>
-                  {!isVerified && (
-                    <div className="mt-2">
-                      <i className="fas fa-exclamation-triangle text-warning" />
-                      <span className="text-warning fw-medium">Xác minh danh tính (eKYC) để mở đầy đủ tính năng thuê và cho thuê.</span>
+                  {isStaff ? (
+                    <div>
+                      <i className="fas fa-user-shield" />
+                      Tài khoản nhân sự <strong>{staffRoleLabel}</strong> chỉ phục vụ công tác quản trị và không tham gia giao dịch P2P hay xác minh eKYC.
                     </div>
+                  ) : (
+                    <>
+                      <div><i className="fas fa-info-circle" />Cập nhật thông tin để tăng uy tín khi thuê/cho thuê trên nền tảng.</div>
+                      {!isVerified && (
+                        <div className="mt-2">
+                          <i className="fas fa-exclamation-triangle text-warning" />
+                          <span className="text-warning fw-medium">Xác minh danh tính (eKYC) để mở đầy đủ tính năng thuê và cho thuê.</span>
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
               </div>
@@ -180,19 +201,31 @@ function AccountPage() {
             {/* ── RIGHT: Form & eKYC ── */}
             <div className="col-lg-8">
               <div className="acc-form-card">
-                {/* ── Section: eKYC (Highlighted at top when unverified, or clean verified banner) ── */}
-                <div className="acc-section-title">
-                  <i className="fas fa-id-card" />Xác minh danh tính (eKYC)
-                </div>
+                {isStaff ? (
+                  <div className="alert alert-info border-0 rounded-4 d-flex align-items-center gap-3 mb-4" style={{ background: '#eff6ff', color: '#1e40af' }}>
+                    <i className="fas fa-user-shield fs-4 flex-shrink-0" />
+                    <div className="small">
+                      <div className="fw-bold mb-1">Tài khoản nội bộ ({staffRoleLabel})</div>
+                      <div>Tài khoản nhân sự không thực hiện giao dịch P2P nên không áp dụng xác minh eKYC và thông tin ngân hàng nhận hoàn cọc.</div>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    {/* ── Section: eKYC (Highlighted at top when unverified, or clean verified banner) ── */}
+                    <div className="acc-section-title">
+                      <i className="fas fa-id-card" />Xác minh danh tính (eKYC)
+                    </div>
 
-                <div className="mb-4">
-                  <DesktopEkycPanel
-                    user={user}
-                    onVerifiedSuccess={handleVerifiedSuccess}
-                  />
-                </div>
+                    <div className="mb-4">
+                      <DesktopEkycPanel
+                        user={user}
+                        onVerifiedSuccess={handleVerifiedSuccess}
+                      />
+                    </div>
 
-                <hr className="acc-divider" />
+                    <hr className="acc-divider" />
+                  </>
+                )}
 
                 <form onSubmit={handleSubmit(onSubmit)}>
 
@@ -254,40 +287,44 @@ function AccountPage() {
                     </div>
                   </div>
 
-                  {/* ── Section: Thông tin ngân hàng ── */}
-                  <div className="acc-section-title mt-4">
-                    <i className="fas fa-university" />Thông tin ngân hàng nhận hoàn cọc
-                  </div>
+                  {!isStaff && (
+                    <>
+                      {/* ── Section: Thông tin ngân hàng ── */}
+                      <div className="acc-section-title mt-4">
+                        <i className="fas fa-university" />Thông tin ngân hàng nhận hoàn cọc
+                      </div>
 
-                  <div className="row g-3 mb-3">
-                    <div className="col-md-4">
-                      <label className="form-label">Tên ngân hàng</label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        placeholder="Vietcombank, MB, Techcombank..."
-                        {...register('bankAccount.bankName')}
-                      />
-                    </div>
-                    <div className="col-md-4">
-                      <label className="form-label">Số tài khoản</label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        placeholder="1234567890"
-                        {...register('bankAccount.accountNumber')}
-                      />
-                    </div>
-                    <div className="col-md-4">
-                      <label className="form-label">Tên chủ tài khoản</label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        placeholder="NGUYEN VAN A"
-                        {...register('bankAccount.accountHolder')}
-                      />
-                    </div>
-                  </div>
+                      <div className="row g-3 mb-3">
+                        <div className="col-md-4">
+                          <label className="form-label">Tên ngân hàng</label>
+                          <input
+                            type="text"
+                            className="form-control"
+                            placeholder="Vietcombank, MB, Techcombank..."
+                            {...register('bankAccount.bankName')}
+                          />
+                        </div>
+                        <div className="col-md-4">
+                          <label className="form-label">Số tài khoản</label>
+                          <input
+                            type="text"
+                            className="form-control"
+                            placeholder="1234567890"
+                            {...register('bankAccount.accountNumber')}
+                          />
+                        </div>
+                        <div className="col-md-4">
+                          <label className="form-label">Tên chủ tài khoản</label>
+                          <input
+                            type="text"
+                            className="form-control"
+                            placeholder="NGUYEN VAN A"
+                            {...register('bankAccount.accountHolder')}
+                          />
+                        </div>
+                      </div>
+                    </>
+                  )}
 
                   {/* ── Section: Avatar ── */}
                   <div className="acc-section-title mt-4">

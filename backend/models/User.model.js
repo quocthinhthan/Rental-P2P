@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
+const { ROLES, ROLE_VALUES } = require('../constants/rbac.constant');
 
 const UserSchema = new mongoose.Schema({
   fullName: { type: String, required: true },
@@ -8,7 +9,7 @@ const UserSchema = new mongoose.Schema({
   avatarUrl: { type: String, default: '' },
   phoneNumber: { type: String },
   address: { type: String, default: '' }, // fixed: was declared twice (mongoose silently dropped the first)
-  role: { type: String, enum: ['user', 'admin'], default: 'user' },
+  role: { type: String, enum: ROLE_VALUES, default: ROLES.USER },
   isBanned: { type: Boolean, default: false },
   suspendedUntil: { type: Date, default: null },
   trustScore: { type: Number, default: 50, min: 0, max: 100 },

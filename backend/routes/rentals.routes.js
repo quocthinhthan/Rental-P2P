@@ -19,10 +19,10 @@ const {
   approvePickup,
   approveReturn
 } = require('../controllers/rentals.controller');
-const { protect, checkVerified } = require('../middleware/auth.middleware');
+const { protect, checkVerified, requireP2PUser } = require('../middleware/auth.middleware');
 
 // POST /api/rentals - (Renter) Tạo yêu cầu
-router.post('/', protect, checkVerified, createRentalRequest);
+router.post('/', protect, requireP2PUser, checkVerified, createRentalRequest);
 
 // GET /api/rentals/vnpay-return - VNPay redirect callback
 router.get('/vnpay-return', handleVNPayReturn);
@@ -31,31 +31,31 @@ router.get('/vnpay-return', handleVNPayReturn);
 router.get('/:id', protect, getRentalDetail);
 
 // POST /api/rentals/:id/create-vnpay-url - (Renter) Create VNPay payment URL
-router.post('/:id/create-vnpay-url', protect, createVNPayUrl);
+router.post('/:id/create-vnpay-url', protect, requireP2PUser, createVNPayUrl);
 
 // PATCH /api/rentals/:id/confirm - (Owner) Xác nhận
-router.patch('/:id/confirm', protect, checkRentalOwner, confirmRental);
+router.patch('/:id/confirm', protect, requireP2PUser, checkRentalOwner, confirmRental);
 
 // PATCH /api/rentals/:id/reject - (Owner) Từ chối
-router.patch('/:id/reject', protect, checkRentalOwner, rejectRental);
+router.patch('/:id/reject', protect, requireP2PUser, checkRentalOwner, rejectRental);
 
 // PATCH /api/rentals/:id/cancel - (Renter/Owner/Admin) Cancel before handover
 router.patch('/:id/cancel', protect, cancelRental);
 
 // Participants can record return and approve handovers even if eKYC expires mid-rental.
-router.patch('/:id/complete', protect, completeRental);
+router.patch('/:id/complete', protect, requireP2PUser, completeRental);
 
 // [CẢ 2 BÊN] Ký hợp đồng điện tử
-router.post('/:id/sign-contract', protect, checkVerified, signContract);
+router.post('/:id/sign-contract', protect, requireP2PUser, checkVerified, signContract);
 
 // Ghi nhận biên bản nhận đồ. Trạng thái chỉ đổi khi bên còn lại duyệt.
-router.patch('/:id/pickup', protect, checkVerified, pickupItem);
+router.patch('/:id/pickup', protect, requireP2PUser, checkVerified, pickupItem);
 
 // [CẢ 2 BÊN] Xác nhận bàn giao đồ
-router.patch('/:id/approve-pickup', protect, approvePickup);
+router.patch('/:id/approve-pickup', protect, requireP2PUser, approvePickup);
 
 // [CẢ 2 BÊN] Xác nhận hoàn trả đồ
-router.patch('/:id/approve-return', protect, approveReturn);
+router.patch('/:id/approve-return', protect, requireP2PUser, approveReturn);
 
 // [CẢ 2 BÊN] Lấy thông tin Hợp đồng để hiển thị lên màn hình
 router.get('/:id/contract', protect, getContractByRentalId);

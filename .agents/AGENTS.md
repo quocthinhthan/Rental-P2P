@@ -31,12 +31,12 @@ Backend and frontend are the main working areas. Keep `mobile/` out of searches 
 - `backend/controllers/`: REST business logic for auth, ekyc, items, rentals, disputes, admin, views, users, and reviews.
 - `backend/models/`: Mongoose schemas for `User`, `IdentityProfile`, `VerificationSession`, `EkycTempAsset`, `Item`, `Rental`, `Contract`, `Dispute`, `Message`, `Review`, `ItemReport`, and `AuditLog`.
 - `backend/enums/`: backend source of truth for item, rental/payment, dispute, and eKYC status constants.
-- `backend/middleware/auth.middleware.js` & `ekycAuth.middleware.js`: shared auth/permission middleware (`protect`, `admin`, `checkVerified`, and scoped `protectEkycMobileSession`).
+- `backend/middleware/auth.middleware.js` & `ekycAuth.middleware.js`: shared auth/permission middleware (`protect`, `admin`, `checkVerified`, `requirePermission`, `requireAnyPermission`, `requireRole`, `requireP2PUser`, and scoped `protectEkycMobileSession`).
 - `backend/middleware/rateLimit.middleware.js`: Express rate limiters (`apiLimiter`, `loginLimiter`, `forgotPasswordLimiter`, `uploadLimiter`, `aiLimiter`, `ekycSessionLimiter`, `ekycClaimLimiter`, `ekycSubmitLimiter`).
 - `backend/services/`: shared domain logic (`chatAuthorization.service.js`, `trustScore.service.js`, `itemAvailability.service.js`, `viettelAi.provider.js`, `ekyc.service.js`, `ekycRealtime.service.js`).
 - `backend/config/`: MongoDB, RabbitMQ, and Cloudinary configuration.
 - `backend/scripts/`: migration, backfill, seed, and media import scripts. Most require a valid `MONGO_URI`.
-- `backend/constants/` and `backend/utils/`: reusable messages (`messages.constant.js`) and helpers (`codeGenerator.js`, `urlValidation.js`).
+- `backend/constants/` and `backend/utils/`: reusable messages (`messages.constant.js`), RBAC matrix (`rbac.constant.js`), and helpers (`codeGenerator.js`, `urlValidation.js`).
 
 Mounted backend API groups in `server.js`:
 
@@ -120,6 +120,7 @@ Rentals can be cancelled before pickup proof is recorded, subject to role and st
 - Only rental participants can record or approve handover. Each report is recorded once. Report photos must use valid Cloudinary URLs. eKYC gates pickup recording. Return and approvals remain available after expiry.
 - Booking availability is date-range based (`backend/services/itemAvailability.service.js`). `Item.status = rented` is not a global lock; `createRentalRequest` blocks past `startDate`, and booking/VNPay/confirm/search/blocked-dates/calendar all check `blockedDates` and `ACTIVE_BOOKING_STATUSES` (`pending_confirmation`, `confirmed`, `in_progress`, `disputed`). `approvePickup`, `approveReturn`, `resolveDispute`, and `withdrawDispute` call `syncItemRuntimeStatus`.
 - Admin item governance: `Item.delistedByAdmin` blocks owner `PUT /api/items/:id` (`403`); `DELETE /api/items/:id` blocks hard delete if any active or historical rental exists (`400`); `resolveItemReport` (`no_action`/`warn_owner`) never auto-relists; `resolveDispute` uses atomic `409` status guards and logs `admin.dispute.resolve` to `AuditLog`.
+- RBAC (`DEC-08`): 4 roles (`user`, `moderator`, `admin`, `super_admin`) mapped in `rbac.constant.js` & `frontend/src/utils/rbac.js`; staff (`moderator`/`admin`/`super_admin`) cannot transact P2P (`p2p:transact`); `moderator` cannot view CCCD/`IdentityProfile`/`bankAccount` or `AuditLog`; `super_admin` manages roles via `PATCH /api/admin/users/:id/role`.
 - Backend authorization rules decide which user can perform each action.
 - Frontend should display and submit data according to backend state, not local assumptions.
 - Rental statuses must be verified from backend implementation before conditional UI or API changes.
@@ -149,29 +150,17 @@ Verify the exact implementation before using or modifying these endpoints:
 - `PATCH /api/rentals/{id}/complete` — body: `{ returnImages, condition?, accessories?, notes?, damages? }` — saves `returnReport`, status stays `in_progress`
 - `PATCH /api/rentals/{id}/approve-return` — counterpart only; optional override body `{ returnImages?, condition?, accessories?, notes?, damages? }` — advances status to `completed`
 - `POST /api/items/{id}/report`, `GET /api/admin/item-reports`, `PATCH /api/admin/item-reports/{reportId}/resolve`
-- `GET /api/admin/users`, `GET /api/admin/users/{id}`, `PATCH /api/admin/users/{id}/status`, `GET /api/admin/audit-logs`
+- `GET /api/admin/users`, `GET /api/admin/users/{id}`, `PATCH /api/admin/users/{id}/status`, `PATCH /api/admin/users/{id}/role`, `GET /api/admin/audit-logs`
 - `POST /api/items/{id}/blocked-dates` (`{ startDate, endDate, reason? }`), `DELETE /api/items/{id}/blocked-dates/{blockId}` (owner only)
 - `GET/POST/DELETE /api/users/me/favorites[/{itemId}]` — authenticated; idempotent, max 100
 - `GET /api/views/financial-stats` — authenticated; returns owner stats, renter stats, and recent transactions
 - `GET /api/reviews/items/{itemId}` — public; returns product-specific `averageRating`, `totalReviews`, and `reviews` list
 
-When touching these APIs from the frontend:
-
-- Read the matching backend route first.
-- Trace from route to controller and service.
-- Confirm request body names, response shape, validation, status transitions, and role checks.
-- Check existing frontend API client conventions before adding calls.
-- Keep the integration consistent with the current auth/token handling and error/toast behavior.
+When touching APIs from frontend: inspect matching backend route, controller, service, roles/statuses, and payload schema; reuse `frontend/src/services/api.js` and existing toast/error handling.
 
 ## Frontend Expectations
 
-- Keep the current screens and layout intact unless the user requests UI redesign.
-- Reuse existing components and modal patterns.
-- Reuse existing toast and error handling patterns.
-- Reuse the current authenticated API client.
-- Prefer editing the narrowest existing file over creating new files.
-- Do not duplicate rental state logic if an existing helper or page already handles it.
-- Do not hardcode status transitions without verifying backend behavior.
+Keep current screens, layouts, components, modals, and toasts intact; prefer narrow edits over new files; verify backend status transitions rather than hardcoding assumptions.
 
 ## Backend Expectations
 

@@ -11,7 +11,7 @@ const { updateUserStatus } = require('../controllers/admin.controller');
 const { recalculateUserTrustScore } = require('../services/trustScore.service');
 
 test('account ban controls the zero override and unban restores the calculated score', async (t) => {
-  const user = { _id: new Types.ObjectId(), ekycStatus: 'verified', isBanned: true, async save() {} };
+  const user = { _id: new Types.ObjectId(), role: 'user', ekycStatus: 'verified', isBanned: true, async save() {} };
   const history = ['ban', 'warning'].map((penaltyType) => ({ penaltyType }));
   t.mock.method(User, 'findById', () => Object.assign(Promise.resolve(user), { select: async () => user }));
   t.mock.method(User, 'findByIdAndUpdate', (_id, update) => ({
@@ -33,7 +33,7 @@ test('account ban controls the zero override and unban restores the calculated s
   await updateUserStatus({
     params: { id: user._id },
     body: { isBanned: false },
-    user: { _id: new Types.ObjectId() }
+    user: { _id: new Types.ObjectId(), role: 'admin' }
   }, response);
   assert.equal(response.statusCode, 200);
   assert.equal(response.body.user.trustScore, 71);

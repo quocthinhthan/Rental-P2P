@@ -18,6 +18,7 @@ const {
   toStartOfDay
 } = require('../services/itemAvailability.service');
 const { getRentalActions, isActiveDispute } = require('../services/rentalActions.service');
+const { PERMISSIONS, hasPermission } = require('../constants/rbac.constant');
 
 // GET /api/views/item-details/:id
 exports.getItemDetailView = async (req, res) => {
@@ -35,7 +36,7 @@ exports.getItemDetailView = async (req, res) => {
       try {
         const decoded = jwt.verify(authHeader.split(' ')[1], process.env.JWT_SECRET);
         if (decoded?.id && !decoded.purpose) {
-          currentUser = await User.findById(decoded.id).select('favorites isBanned suspendedUntil');
+          currentUser = await User.findById(decoded.id).select('favorites isBanned suspendedUntil role');
         }
       } catch (_) {
         // An invalid or expired token is treated as an anonymous request.
@@ -53,7 +54,8 @@ exports.getItemDetailView = async (req, res) => {
     }
 
     const isOwner = isActiveUser && currentUser._id.equals(item.ownerId?._id);
-    if ((item.status === ItemStatus.DELISTED || item.delistedByAdmin) && !isOwner) {
+    const canReadAllItems = isActiveUser && hasPermission(currentUser, PERMISSIONS.ITEMS_READ_ALL);
+    if ((item.status === ItemStatus.DELISTED || item.delistedByAdmin) && !isOwner && !canReadAllItems) {
       return res.status(404).json({ message: MESSAGES.ITEM.NOT_FOUND });
     }
 

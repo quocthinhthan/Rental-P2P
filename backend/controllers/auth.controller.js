@@ -8,6 +8,7 @@ const {
   recalculateUserTrustScore,
   getTrustLevelFromScore
 } = require('../services/trustScore.service');
+const { getPermissionsForRole, isStaffRole } = require('../constants/rbac.constant');
 
 
 // Hàm trợ giúp để tạo token
@@ -59,7 +60,7 @@ exports.updateProfile = async (req, res) => {
   user.address = req.body.address || user.address;
   user.avatarUrl = req.body.avatarUrl || user.avatarUrl;
   
-  if (req.body.bankAccount) {
+  if (req.body.bankAccount && !isStaffRole(user)) {
     user.bankAccount = {
       bankName: req.body.bankAccount.bankName !== undefined ? req.body.bankAccount.bankName : user.bankAccount?.bankName || '',
       accountNumber: req.body.bankAccount.accountNumber !== undefined ? req.body.bankAccount.accountNumber : user.bankAccount?.accountNumber || '',
@@ -79,6 +80,8 @@ exports.updateProfile = async (req, res) => {
     phoneNumber: updatedUser.phoneNumber,
     address: updatedUser.address,
     avatarUrl: updatedUser.avatarUrl,
+    role: updatedUser.role,
+    permissions: getPermissionsForRole(updatedUser.role),
     ekycStatus: updatedUser.ekycStatus,
     verificationMethod: updatedUser.verificationMethod,
     livenessVerified: updatedUser.livenessVerified,
@@ -101,6 +104,13 @@ exports.loginUser = async (req, res) => {
       if (user.isBanned) {
         return res.status(401).json({ message: 'This account is banned.' });
       }
+      if (user.suspendedUntil && new Date() < new Date(user.suspendedUntil)) {
+        const unlockDate = new Date(user.suspendedUntil).toLocaleDateString('vi-VN');
+        return res.status(403).json({
+          code: 'ACCOUNT_SUSPENDED',
+          message: `Tài khoản của bạn hiện đang bị đình chỉ. Bạn sẽ có thể truy cập lại vào ngày ${unlockDate}.`
+        });
+      }
       // SỬA LẠI CHỖ NÀY:
       // Gửi về cả token và thông tin user
       res.status(200).json({
@@ -113,6 +123,7 @@ exports.loginUser = async (req, res) => {
           address: user.address,
           avatarUrl: user.avatarUrl,
           role: user.role,
+          permissions: getPermissionsForRole(user.role),
           ekycStatus: user.ekycStatus,
           verificationMethod: user.verificationMethod,
           livenessVerified: user.livenessVerified,
@@ -136,7 +147,11 @@ exports.loginUser = async (req, res) => {
 exports.getMe = async (req, res) => {
   // req.user đã được gán bởi middleware 'protect'
   if (req.user) {
-    res.status(200).json(req.user);
+    const userPayload = typeof req.user.toObject === 'function'
+      ? req.user.toObject()
+      : { ...req.user };
+    userPayload.permissions = getPermissionsForRole(userPayload.role);
+    res.status(200).json(userPayload);
   } else {
     res.status(404).json({ message: 'User not found' });
   }

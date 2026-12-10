@@ -8,16 +8,17 @@ const {
   withdrawDispute,
   escalateDispute
 } = require('../controllers/disputes.controller');
-const { protect, admin } = require('../middleware/auth.middleware');
+const { protect, requirePermission, requireP2PUser } = require('../middleware/auth.middleware');
+const { PERMISSIONS } = require('../constants/rbac.constant');
 
 // [USER] Bao cao su co (dong bang don)
-router.post('/', protect, createDispute);
+router.post('/', protect, requireP2PUser, createDispute);
 
 // [ADMIN] Quan ly tranh chap
-router.get('/', protect, admin, getAllDisputes);
-router.patch('/:id/resolve', protect, admin, resolveDispute);
+router.get('/', protect, requirePermission(PERMISSIONS.DISPUTES_READ), getAllDisputes);
+router.patch('/:id/resolve', protect, requirePermission(PERMISSIONS.DISPUTES_RESOLVE), resolveDispute);
 
-router.patch('/:id/withdraw', protect, withdrawDispute);
-router.patch('/:id/escalate', protect, escalateDispute);
+router.patch('/:id/withdraw', protect, requireP2PUser, withdrawDispute);
+router.patch('/:id/escalate', protect, requireP2PUser, escalateDispute);
 
 module.exports = router;

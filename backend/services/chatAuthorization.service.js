@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const Rental = require('../models/Rental.model');
+const { PERMISSIONS, hasPermission } = require('../constants/rbac.constant');
 
 const isSameId = (left, right) => {
   if (!left || !right) return false;
@@ -27,7 +28,7 @@ const authorizeChatRead = async (rentalId, user) => {
   const { rental, error } = await getRentalForChat(rentalId);
   if (error) return { error };
 
-  if (user?.role === 'admin' || isRentalParticipant(rental, user?._id)) {
+  if (hasPermission(user, PERMISSIONS.RENTALS_READ_ANY) || isRentalParticipant(rental, user?._id)) {
     return { rental };
   }
 

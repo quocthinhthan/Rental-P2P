@@ -195,6 +195,15 @@
   color: #0f172a;
 }
 
+.aup-btn--primary {
+  background-color: #2563eb;
+  color: #ffffff;
+}
+
+.aup-btn--primary:hover:not(:disabled) {
+  background-color: #1d4ed8;
+}
+
 .aup-btn--success {
   background-color: #10b981;
   color: #ffffff;
@@ -324,9 +333,19 @@
   border-radius: 6px;
 }
 
+.aup-role-badge--super_admin {
+  background-color: #f3e8ff;
+  color: #6b21a8;
+}
+
 .aup-role-badge--admin {
   background-color: #ffe4e6;
   color: #e11d48;
+}
+
+.aup-role-badge--moderator {
+  background-color: #ccfbf1;
+  color: #0f766e;
 }
 
 .aup-role-badge--user {
@@ -578,6 +597,11 @@
 .aup-card--alert {
   border-color: #fecaca;
   background-color: #fffafb;
+}
+
+.aup-card--role {
+  border-color: #bfdbfe;
+  background-color: #f8fbff;
 }
 
 .aup-card-title {

@@ -1,7 +1,15 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
+import { useAuth } from '../../contexts/AuthContext';
+import { PERMISSIONS, isStaffUser } from '../../utils/rbac';
 
 function Footer() {
+  const { isLoggedIn, user, hasPermission } = useAuth();
+  const isStaff = isStaffUser(user);
+  const canReadDashboard = hasPermission(PERMISSIONS.DASHBOARD_READ);
+  const canReadItems = hasPermission(PERMISSIONS.ITEMS_READ_ALL);
+  const canReadUsers = hasPermission(PERMISSIONS.USERS_READ_BASIC);
+  const canReadDisputes = hasPermission(PERMISSIONS.DISPUTES_READ);
   return (
     <>
       {/* Footer Start */}
@@ -52,20 +60,24 @@ function Footer() {
                   Liên hệ
                 </Link>
 
-                <Link to="/my-rentals">
-                  <i className="fas fa-angle-right me-2"></i>
-                  Lịch sử đơn thuê
-                </Link>
+                {!isStaff && (
+                  <Link to="/my-rentals">
+                    <i className="fas fa-angle-right me-2"></i>
+                    Lịch sử đơn thuê
+                  </Link>
+                )}
 
                 <Link to="/faq">
                   <i className="fas fa-angle-right me-2"></i>
                   Câu hỏi thường gặp
                 </Link>
 
-                <Link to="/account">
-                  <i className="fas fa-angle-right me-2"></i>
-                  Tài khoản của tôi
-                </Link>
+                {isLoggedIn && (
+                  <Link to="/account">
+                    <i className="fas fa-angle-right me-2"></i>
+                    Tài khoản của tôi
+                  </Link>
+                )}
               </div>
             </div>
 
@@ -99,27 +111,60 @@ function Footer() {
             {/* Extras */}
             <div className="col-md-6 col-lg-6 col-xl-3">
               <div className="footer-item d-flex flex-column">
-                <h4 className="text-primary mb-4">Khám phá thêm</h4>
+                <h4 className="text-primary mb-4">
+                  {isStaff ? 'Khu vực quản trị' : 'Khám phá thêm'}
+                </h4>
 
                 <Link to="/shop">
                   <i className="fas fa-angle-right me-2"></i>
                   Danh mục sản phẩm
                 </Link>
 
-                <Link to="/favorites">
-                  <i className="fas fa-angle-right me-2"></i>
-                  Danh sách yêu thích
-                </Link>
+                {isStaff ? (
+                  <>
+                    {canReadDashboard && (
+                      <Link to="/admin/dashboard">
+                        <i className="fas fa-angle-right me-2"></i>
+                        Tổng quan quản trị
+                      </Link>
+                    )}
+                    {canReadItems && (
+                      <Link to="/admin/items">
+                        <i className="fas fa-angle-right me-2"></i>
+                        Quản lý sản phẩm
+                      </Link>
+                    )}
+                    {canReadUsers && (
+                      <Link to="/admin/users">
+                        <i className="fas fa-angle-right me-2"></i>
+                        Quản lý người dùng
+                      </Link>
+                    )}
+                    {canReadDisputes && (
+                      <Link to="/admin/disputes">
+                        <i className="fas fa-angle-right me-2"></i>
+                        Xử lý tranh chấp
+                      </Link>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <Link to="/favorites">
+                      <i className="fas fa-angle-right me-2"></i>
+                      Danh sách yêu thích
+                    </Link>
 
-                <Link to="/my-rentals">
-                  <i className="fas fa-angle-right me-2"></i>
-                  Theo dõi đơn thuê
-                </Link>
+                    <Link to="/my-rentals">
+                      <i className="fas fa-angle-right me-2"></i>
+                      Theo dõi đơn thuê
+                    </Link>
 
-                <Link to="/post-item">
-                  <i className="fas fa-angle-right me-2"></i>
-                  Đăng cho thuê sản phẩm
-                </Link>
+                    <Link to="/post-item">
+                      <i className="fas fa-angle-right me-2"></i>
+                      Đăng cho thuê sản phẩm
+                    </Link>
+                  </>
+                )}
               </div>
             </div>
           </div>

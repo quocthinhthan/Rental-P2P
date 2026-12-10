@@ -6,6 +6,7 @@ const cloudinary = require('../config/cloudinary');
 const upload = require('../middleware/upload');
 const { protect } = require('../middleware/auth.middleware');
 const { uploadLimiter } = require('../middleware/rateLimit.middleware');
+const { PERMISSIONS, hasPermission } = require('../constants/rbac.constant');
 
 const PUBLIC_ID_PATTERN = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
 const MAX_PUBLIC_ID_LENGTH = 255;
@@ -26,7 +27,7 @@ const normalizePublicId = (rawPublicId) => {
 
 const canDeletePublicId = (publicId, user) => {
   if (!user || !user._id) return false;
-  if (user.role === 'admin') return true;
+  if (hasPermission(user, PERMISSIONS.MEDIA_DELETE_ANY)) return true;
 
   const segments = publicId.split('/');
   const userId = String(user._id);

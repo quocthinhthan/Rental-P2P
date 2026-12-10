@@ -25,6 +25,7 @@ import PublicUserProfilePage from './pages/PublicUserProfilePage';
 import FavoritesPage from './pages/FavoritesPage';
 import FinancialDashboardPage from './pages/FinancialDashboardPage';
 import ProtectedRoute, { AdminRoute } from './components/Auth/ProtectedRoute'; // <-- 1. IMPORT
+import { PERMISSIONS } from './utils/rbac';
 import HelpWidget from './components/help/HelpWidget';
 import HelpCenterPage from './pages/HelpCenterPage';
 import FAQPage from './pages/FAQPage';
@@ -88,23 +89,35 @@ function App() {
 
         {/* 2. Cấu hình Routes cần bảo vệ */}
         <Route element={<ProtectedRoute />}>
+          <Route path="/account" element={<AccountPage />} />
+          {/* Thêm bất kỳ route nào chỉ cần login vào đây */}
+        </Route>
+
+        {/* Routes giao dịch P2P (chỉ dành cho tài khoản user có quyền p2p:transact) */}
+        <Route element={<ProtectedRoute requiredPermission={PERMISSIONS.P2P_TRANSACT} />}>
           <Route path="/my-rentals" element={<MyRentalsPage />} />
           <Route path="/my-rentals/:rentalId" element={<RentalDetailPage />} />
           <Route path="/favorites" element={<FavoritesPage />} />
           <Route path="/financial-dashboard" element={<FinancialDashboardPage />} />
-          <Route path="/account" element={<AccountPage />} />
           <Route path="/post-item" element={<PostItemPage />} />
           <Route path="/edit-item/:itemId" element={<PostItemPage />} />
-          {/* Thêm bất kỳ route nào cần login vào đây */}
         </Route>
 
-        {/* 3. Cấu hình Routes chỉ dành cho Admin */}
-        <Route element={<AdminRoute />}>
+        {/* 3. Cấu hình Routes Quản trị (RBAC theo từng permission) */}
+        <Route element={<AdminRoute requiredPermission={PERMISSIONS.DASHBOARD_READ} />}>
           <Route path="/admin/dashboard" element={<AdminDashboardPage />} />
+        </Route>
+        <Route element={<AdminRoute requiredPermission={PERMISSIONS.USERS_READ_BASIC} />}>
           <Route path="/admin/users" element={<AdminUsersPage />} />
+        </Route>
+        <Route element={<AdminRoute requiredPermission={PERMISSIONS.ITEMS_READ_ALL} />}>
           <Route path="/admin/items" element={<AdminItemsPage />} />
           <Route path="/admin/items/:id" element={<AdminItemDetailPage />} />
+        </Route>
+        <Route element={<AdminRoute requiredPermission={PERMISSIONS.ITEM_REPORTS_READ} />}>
           <Route path="/admin/item-reports" element={<AdminItemReportsPage />} />
+        </Route>
+        <Route element={<AdminRoute requiredPermission={PERMISSIONS.DISPUTES_READ} />}>
           <Route path="/admin/disputes" element={<AdminDisputesPage />} />
           <Route path="/admin/disputes/:disputeId" element={<AdminDisputeDetailPage />} />
         </Route>

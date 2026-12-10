@@ -5,13 +5,15 @@ import { getItemStatusI18nKey, ItemStatus } from '../../constants/enums';
 import { getItemCardImage } from '../../utils/cloudinaryImage';
 import UserTrustSummary from '../Trust/TrustBadge';
 import { useAuth } from '../../contexts/AuthContext';
+import { isStaffUser } from '../../utils/rbac';
 import apiService from '../../services/api';
 import Swal from 'sweetalert2';
 import '../../styles/ItemCard.css';
 
 function ItemCard({ item, onFavoriteToggle }) {
   const { t } = useTranslation();
-  const { isLoggedIn } = useAuth();
+  const { isLoggedIn, user } = useAuth();
+  const isStaff = isStaffUser(user);
   const [isFav, setIsFav] = useState(item.isFavorited || false);
 
   const handleFavoriteClick = async (e) => {
@@ -99,14 +101,16 @@ function ItemCard({ item, onFavoriteToggle }) {
               style={{ height: '230px', objectFit: 'cover', backfaceVisibility: 'hidden' }}
             />
 
-            {/* Floating Heart Favorite Toggle Button */}
-            <button
-              onClick={handleFavoriteClick}
-              className={`btn-fav-card-toggle ${isFav ? 'is-active' : ''}`}
-              title={isFav ? 'Bỏ yêu thích' : 'Yêu thích'}
-            >
-              <i className={isFav ? 'fas fa-heart' : 'far fa-heart'} />
-            </button>
+            {/* Floating Heart Favorite Toggle Button (hidden for internal staff) */}
+            {!isStaff && (
+              <button
+                onClick={handleFavoriteClick}
+                className={`btn-fav-card-toggle ${isFav ? 'is-active' : ''}`}
+                title={isFav ? 'Bỏ yêu thích' : 'Yêu thích'}
+              >
+                <i className={isFav ? 'fas fa-heart' : 'far fa-heart'} />
+              </button>
+            )}
 
             {/* Top-Left Floating Badge Stack */}
             <div className="position-absolute top-0 start-0 m-2 d-flex flex-column align-items-start gap-1" style={{ zIndex: 5 }}>

@@ -17,6 +17,35 @@ const {
   getTrustLevelFromScore
 } = require('../services/trustScore.service');
 const { ACTIVE_BOOKING_STATUSES } = require('../services/itemAvailability.service');
+const {
+  ROLES,
+  PERMISSIONS,
+  isValidRole,
+  isStaffRole,
+  hasPermission,
+  canModerateTargetRole
+} = require('../constants/rbac.constant');
+
+const getAdminUserProjection = (actor) => (
+  hasPermission(actor, PERMISSIONS.USERS_EKYC_READ)
+    ? '-password -resetPasswordToken -resetPasswordExpire'
+    : '-password -resetPasswordToken -resetPasswordExpire -idCardNumber -idCardImages -bankAccount'
+);
+
+const countActiveSuperAdmins = async (excludeUserId = null) => {
+  const query = {
+    role: ROLES.SUPER_ADMIN,
+    isBanned: false,
+    $or: [
+      { suspendedUntil: null },
+      { suspendedUntil: { $lte: new Date() } }
+    ]
+  };
+  if (excludeUserId) {
+    query._id = { $ne: excludeUserId };
+  }
+  return User.countDocuments(query);
+};
 
 const MAX_LIMIT = 100;
 const RISKY_TRUST_SCORE_THRESHOLD = 40;
@@ -148,9 +177,11 @@ exports.getAllUsers = async (req, res) => {
       sort = { [sortField]: sortOrder };
     }
 
+    const userProjection = getAdminUserProjection(req.user);
+
     const [users, total] = await Promise.all([
       User.find(match)
-        .select('-password -resetPasswordToken -resetPasswordExpire')
+        .select(userProjection)
         .sort(sort)
         .skip(skip)
         .limit(limit),
@@ -190,14 +221,44 @@ exports.updateUserStatus = async (req, res) => {
       return res.status(404).json({ message: 'User not found' });
     }
 
-    const before = { isBanned: user.isBanned, suspendedUntil: user.suspendedUntil, trustScore: user.trustScore };
-    user.isBanned = isBanned;
+    if (req.user._id.equals(user._id)) {
+      return res.status(400).json({
+        code: 'CANNOT_MODIFY_SELF',
+        message: 'Không thể tự khóa hoặc đình chỉ tài khoản của chính mình.'
+      });
+    }
+
+    if (!canModerateTargetRole(req.user, user)) {
+      return res.status(403).json({
+        code: 'INSUFFICIENT_ROLE_HIERARCHY',
+        message: 'Bạn không có quyền thay đổi trạng thái của tài khoản có vai trò này.'
+      });
+    }
+
+    let nextSuspendedUntil = user.suspendedUntil;
     if (Object.prototype.hasOwnProperty.call(req.body, 'suspendedUntil')) {
-      user.suspendedUntil = suspendedUntil ? new Date(suspendedUntil) : null;
-      if (suspendedUntil && Number.isNaN(user.suspendedUntil.getTime())) {
+      nextSuspendedUntil = suspendedUntil ? new Date(suspendedUntil) : null;
+      if (suspendedUntil && Number.isNaN(nextSuspendedUntil.getTime())) {
         return res.status(400).json({ message: 'suspendedUntil khong hop le' });
       }
     }
+
+    const willRestrictSuperAdmin = user.role === ROLES.SUPER_ADMIN && (
+      isBanned === true || (nextSuspendedUntil && nextSuspendedUntil > new Date())
+    );
+    if (willRestrictSuperAdmin) {
+      const remainingSuperAdmins = await countActiveSuperAdmins(user._id);
+      if (remainingSuperAdmins < 1) {
+        return res.status(400).json({
+          code: 'LAST_SUPER_ADMIN_REQUIRED',
+          message: 'Hệ thống phải duy trì ít nhất một tài khoản Super Admin đang hoạt động.'
+        });
+      }
+    }
+
+    const before = { isBanned: user.isBanned, suspendedUntil: user.suspendedUntil, trustScore: user.trustScore };
+    user.isBanned = isBanned;
+    user.suspendedUntil = nextSuspendedUntil;
     await user.save();
     const updatedTrustUser = await recalculateUserTrustScore(user._id);
 
@@ -231,7 +292,11 @@ exports.getAdminUserDetail = async (req, res) => {
       return res.status(400).json({ message: 'User ID khong hop le' });
     }
 
-    const user = await User.findById(req.params.id).select('-password -resetPasswordToken -resetPasswordExpire');
+    const canReadEkyc = hasPermission(req.user, PERMISSIONS.USERS_EKYC_READ);
+    const canReadAuditLogs = hasPermission(req.user, PERMISSIONS.AUDIT_LOGS_READ);
+    const userProjection = getAdminUserProjection(req.user);
+
+    const user = await User.findById(req.params.id).select(userProjection);
     if (!user) {
       return res.status(404).json({ message: 'User not found' });
     }
@@ -248,16 +313,20 @@ exports.getAdminUserDetail = async (req, res) => {
       Rental.countDocuments({ ownerId: user._id }),
       Rental.countDocuments({ renterId: user._id }),
       Dispute.countDocuments({ $or: [{ reporterId: user._id }, { penalizeUserId: user._id }] }),
-      AuditLog.find({
-        $or: [
-          { targetId: user._id, targetType: 'User' },
-          { actorId: user._id }
-        ]
-      })
-      .sort({ createdAt: -1 })
-      .populate('actorId', 'fullName email'),
-      IdentityProfile.findOne({ userId: user._id })
-        .select('isActive idNumberMasked fullName expiryRaw expiryDate isPermanentExpiry verificationMethod documentSpoofCheckPassed documentOcrPassed faceMatchingVerified faceMatchVerified livenessVerified cccdOwnershipVerified livenessResults policyVersion verifiedAt revokedAt revokedReason')
+      canReadAuditLogs
+        ? AuditLog.find({
+          $or: [
+            { targetId: user._id, targetType: 'User' },
+            { actorId: user._id }
+          ]
+        })
+          .sort({ createdAt: -1 })
+          .populate('actorId', 'fullName email')
+        : Promise.resolve([]),
+      canReadEkyc
+        ? IdentityProfile.findOne({ userId: user._id })
+          .select('isActive idNumberMasked fullName expiryRaw expiryDate isPermanentExpiry verificationMethod documentSpoofCheckPassed documentOcrPassed faceMatchingVerified faceMatchVerified livenessVerified cccdOwnershipVerified livenessResults policyVersion verifiedAt revokedAt revokedReason')
+        : Promise.resolve(null)
     ]);
 
     res.status(200).json({
@@ -288,6 +357,27 @@ exports.requireUserEkycReverification = async (req, res) => {
     const user = await User.findById(req.params.id);
     if (!user) {
       return res.status(404).json({ message: 'User not found' });
+    }
+
+    if (req.user._id.equals(user._id)) {
+      return res.status(400).json({
+        code: 'CANNOT_MODIFY_SELF',
+        message: 'Không thể tự thu hồi eKYC của chính mình.'
+      });
+    }
+
+    if (user.role !== ROLES.USER) {
+      return res.status(400).json({
+        code: 'EKYC_NOT_APPLICABLE_TO_STAFF',
+        message: 'Chỉ áp dụng yêu cầu xác minh lại eKYC cho tài khoản người dùng P2P.'
+      });
+    }
+
+    if (!canModerateTargetRole(req.user, user)) {
+      return res.status(403).json({
+        code: 'INSUFFICIENT_ROLE_HIERARCHY',
+        message: 'Bạn không có quyền thu hồi eKYC của tài khoản này.'
+      });
     }
 
     const before = {
@@ -333,6 +423,95 @@ exports.requireUserEkycReverification = async (req, res) => {
     });
   } catch {
     return res.status(500).json({ message: 'Server error' });
+  }
+};
+
+// PATCH /api/admin/users/:id/role
+exports.updateUserRole = async (req, res) => {
+  const { role, reason = '' } = req.body || {};
+
+  try {
+    if (!isObjectId(req.params.id)) {
+      return res.status(400).json({ message: 'User ID khong hop le' });
+    }
+
+    if (!isValidRole(role)) {
+      return res.status(400).json({
+        code: 'INVALID_ROLE',
+        message: 'Vai trò không hợp lệ.'
+      });
+    }
+
+    const user = await User.findById(req.params.id).select('-password -resetPasswordToken -resetPasswordExpire');
+    if (!user) {
+      return res.status(404).json({ message: 'User not found' });
+    }
+
+    if (req.user._id.equals(user._id)) {
+      return res.status(400).json({
+        code: 'CANNOT_MODIFY_SELF',
+        message: 'Không thể tự thay đổi vai trò của chính mình.'
+      });
+    }
+
+    if (user.role === role) {
+      return res.status(200).json({
+        message: 'Vai trò người dùng không thay đổi.',
+        user
+      });
+    }
+
+    if (user.role === ROLES.SUPER_ADMIN && role !== ROLES.SUPER_ADMIN) {
+      const remainingSuperAdmins = await countActiveSuperAdmins(user._id);
+      if (remainingSuperAdmins < 1) {
+        return res.status(400).json({
+          code: 'LAST_SUPER_ADMIN_REQUIRED',
+          message: 'Hệ thống phải duy trì ít nhất một tài khoản Super Admin đang hoạt động.'
+        });
+      }
+    }
+
+    if (user.role === ROLES.USER && isStaffRole(role)) {
+      const openRentalStatuses = [...ACTIVE_BOOKING_STATUSES, RentalStatus.PENDING_PAYMENT];
+      const [hasOpenRental, hasActiveItem] = await Promise.all([
+        Rental.exists({
+          $or: [{ ownerId: user._id }, { renterId: user._id }],
+          status: { $in: openRentalStatuses }
+        }),
+        Item.exists({
+          ownerId: user._id,
+          status: { $ne: ItemStatus.DELISTED }
+        })
+      ]);
+
+      if (hasOpenRental || hasActiveItem) {
+        return res.status(400).json({
+          code: 'USER_HAS_ACTIVE_P2P_ACTIVITY',
+          message: 'Không thể nâng cấp tài khoản đang có đơn thuê mở hoặc sản phẩm đang hiển thị lên vai trò nội bộ. Vui lòng hoàn tất/ẩn trước hoặc tạo tài khoản nội bộ riêng.'
+        });
+      }
+    }
+
+    const previousRole = user.role;
+    user.role = role;
+    await user.save();
+
+    await createAuditLog({
+      req,
+      action: 'admin.user.update_role',
+      targetType: 'User',
+      targetId: user._id,
+      before: { role: previousRole },
+      after: { role: user.role },
+      reason: String(reason || '').trim()
+    });
+
+    return res.status(200).json({
+      message: 'Cập nhật vai trò thành công',
+      user
+    });
+  } catch (error) {
+    return res.status(500).json({ message: 'Server error', error: error.message });
   }
 };
 
@@ -657,6 +836,7 @@ exports.getTopUsers = async (req, res) => {
           renterDisputes: 0,
           idCardImages: 0,
           idCardNumber: 0,
+          bankAccount: 0,
           resetPasswordToken: 0,
           resetPasswordExpire: 0
         }
@@ -787,7 +967,8 @@ exports.getAdminItemDetail = async (req, res) => {
       return res.status(400).json({ message: 'Item ID khong hop le' });
     }
 
-    const item = await Item.findById(req.params.id).populate('ownerId', '-password');
+    const userProjection = getAdminUserProjection(req.user);
+    const item = await Item.findById(req.params.id).populate('ownerId', userProjection);
     if (!item) {
       return res.status(404).json({ message: 'Item not found' });
     }
@@ -867,6 +1048,13 @@ exports.updateItemStatus = async (req, res) => {
       return res.status(404).json({ message: 'Item not found' });
     }
 
+    if (item.ownerId && item.ownerId.equals(req.user._id)) {
+      return res.status(403).json({
+        code: 'CONFLICT_OF_INTEREST',
+        message: 'Không thể tự kiểm duyệt sản phẩm thuộc sở hữu của chính mình.'
+      });
+    }
+
     if (status !== ItemStatus.RENTED) {
       const activeRental = await findActiveRentalForItem(item._id);
       if (activeRental) {
@@ -929,6 +1117,13 @@ exports.updateItemFeature = async (req, res) => {
     const item = await Item.findById(req.params.id);
     if (!item) {
       return res.status(404).json({ message: 'Item not found' });
+    }
+
+    if (item.ownerId && item.ownerId.equals(req.user._id)) {
+      return res.status(403).json({
+        code: 'CONFLICT_OF_INTEREST',
+        message: 'Không thể tự ghim nổi bật sản phẩm thuộc sở hữu của chính mình.'
+      });
     }
 
     const before = { isFeatured: item.isFeatured };
@@ -1019,6 +1214,13 @@ exports.resolveItemReport = async (req, res) => {
     const item = await Item.findById(report.itemId);
     if (!item) {
       return res.status(404).json({ message: 'Item not found' });
+    }
+
+    if (item.ownerId && item.ownerId.equals(req.user._id)) {
+      return res.status(403).json({
+        code: 'CONFLICT_OF_INTEREST',
+        message: 'Không thể tự xử lý báo cáo vi phạm đối với sản phẩm của chính mình.'
+      });
     }
 
     const owner = await User.findById(item.ownerId);

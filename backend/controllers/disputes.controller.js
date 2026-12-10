@@ -381,6 +381,16 @@ exports.resolveDispute = async (req, res) => {
       return res.status(404).json({ message: 'Không tìm thấy đơn thuê' });
     }
 
+    if (
+      (rental.ownerId && rental.ownerId.equals(req.user._id))
+      || (rental.renterId && rental.renterId.equals(req.user._id))
+    ) {
+      return res.status(403).json({
+        code: 'CONFLICT_OF_INTEREST',
+        message: 'Không thể tự giải quyết tranh chấp của đơn thuê có liên quan đến chính mình.'
+      });
+    }
+
     const item = await Item.findById(rental.itemId);
     if (!item) {
       return res.status(404).json({ message: 'Không tìm thấy tài sản của đơn thuê' });

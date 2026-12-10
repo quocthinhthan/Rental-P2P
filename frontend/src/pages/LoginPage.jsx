@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { useAuth } from '../contexts/AuthContext';
 import apiService from '../services/api';
+import { getDefaultLandingRoute } from '../utils/rbac';
 import '../styles/Auth.css' // Import file CSS mới
 
 function LoginPage() {
@@ -34,9 +35,11 @@ function LoginPage() {
       if (!token || !user) throw new Error('Phản hồi từ server không hợp lệ');
       
       login(user, token, data.rememberMe);
-      navigate('/');
+      navigate(getDefaultLandingRoute(user));
     } catch (error) {
-      if (error.response && (error.response.status === 401 || error.response.status === 400)) {
+      if (error.response && error.response.status === 403) {
+        setApiError(error.response.data?.message || 'Tài khoản của bạn hiện bị hạn chế truy cập.');
+      } else if (error.response && (error.response.status === 401 || error.response.status === 400)) {
         setApiError('Email hoặc mật khẩu không chính xác.');
       } else {
         setApiError('Đã có lỗi xảy ra. Vui lòng thử lại.');

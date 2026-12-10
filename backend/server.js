@@ -31,6 +31,7 @@ const {
   toDesktopSafeSessionPayload
 } = require('./services/ekyc.service');
 const { apiLimiter } = require('./middleware/rateLimit.middleware');
+const { seedAdmin } = require('./scripts/seed-admin');
 
 const normalizeOrigin = (origin) => {
   if (typeof origin !== 'string') return '';
@@ -143,6 +144,9 @@ io.use(async (socket, next) => {
     }
 
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    if (!decoded || !decoded.id || decoded.purpose) {
+      return next(new Error('Unauthorized, invalid token scope'));
+    }
     const user = await User.findById(decoded.id).select('-password');
 
     if (!user) {
@@ -310,6 +314,20 @@ const startServer = async () => {
   try {
     // 1. Kết nối đến DB và chờ hoàn tất
     await connectDB();
+
+    // Tự động khởi tạo / đồng bộ tài khoản super_admin (idempotent)
+    const seedResult = await seedAdmin(process.env.ADMIN_SEED_PASSWORD, {
+      skipIfMissingPassword: true
+    });
+    if (seedResult.action === 'created') {
+      console.log(`[SEED] Đã tạo tài khoản super_admin (${seedResult.email}).`);
+    } else if (seedResult.action === 'upgraded') {
+      console.log(`[SEED] Đã nâng cấp tài khoản ${seedResult.email} lên super_admin.`);
+    } else if (seedResult.action === 'exists') {
+      console.log(`[SEED] Tài khoản super_admin (${seedResult.email}) đã sẵn sàng.`);
+    } else if (seedResult.action === 'skipped') {
+      console.warn(`[SEED] Bỏ qua tạo super_admin (${seedResult.email}): chưa cấu hình ADMIN_SEED_PASSWORD.`);
+    }
 
     // Dọn dẹp định kỳ các phiên eKYC hết hạn và dữ liệu tạm thời
     setInterval(() => {

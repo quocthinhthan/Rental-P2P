@@ -1,22 +1,40 @@
 const path = require('node:path');
 const mongoose = require('mongoose');
 const User = require('../models/User.model');
+const { ROLES } = require('../constants/rbac.constant');
 
-const adminEmail = 'admin@rentalhub.thanquocthinh.id.vn';
+const DEFAULT_ADMIN_EMAIL = 'admin@rentalhub.thanquocthinh.id.vn';
 
-async function seedAdmin(password) {
+function getAdminEmail() {
+  const configured = typeof process.env.ADMIN_SEED_EMAIL === 'string'
+    ? process.env.ADMIN_SEED_EMAIL.trim().toLowerCase()
+    : '';
+  return configured || DEFAULT_ADMIN_EMAIL;
+}
+
+async function seedAdmin(password, { skipIfMissingPassword = false } = {}) {
+  const adminEmail = getAdminEmail();
   const filter = { email: adminEmail };
   let existingUser = await User.findOne(filter).select('role').lean();
 
   if (!existingUser) {
-    if (!password) {
-      throw new Error('Cần cung cấp ADMIN_SEED_PASSWORD để tạo tài khoản admin.');
+    const normalizedPassword = typeof password === 'string' ? password.trim() : '';
+    if (!normalizedPassword) {
+      if (skipIfMissingPassword) {
+        return { action: 'skipped', email: adminEmail };
+      }
+      throw new Error('Cần cung cấp ADMIN_SEED_PASSWORD để tạo tài khoản super_admin.');
     }
 
     await User.init();
     try {
-      await User.create({ fullName: 'RentalHub Admin', email: adminEmail, password, role: 'admin' });
-      return true;
+      await User.create({
+        fullName: 'RentalHub Super Admin',
+        email: adminEmail,
+        password: normalizedPassword,
+        role: ROLES.SUPER_ADMIN
+      });
+      return { action: 'created', email: adminEmail };
     } catch (error) {
       if (error.code !== 11000 || !error.keyPattern?.email) throw error;
       existingUser = await User.findOne(filter).select('role').lean();
@@ -24,11 +42,16 @@ async function seedAdmin(password) {
     }
   }
 
-  if (existingUser.role !== 'admin') {
+  if (existingUser.role === ROLES.ADMIN) {
+    await User.updateOne(filter, { $set: { role: ROLES.SUPER_ADMIN } });
+    return { action: 'upgraded', email: adminEmail };
+  }
+
+  if (existingUser.role !== ROLES.SUPER_ADMIN) {
     throw new Error(`Email ${adminEmail} đã thuộc về tài khoản có quyền khác.`);
   }
 
-  return false;
+  return { action: 'exists', email: adminEmail };
 }
 
 async function main() {
@@ -41,8 +64,14 @@ async function main() {
       throw new Error('Không thể kết nối MongoDB. Hãy kiểm tra cấu hình MONGO_URI.');
     });
 
-    const created = await seedAdmin(ADMIN_SEED_PASSWORD);
-    console.log(created ? `Đã tạo tài khoản admin ${adminEmail}.` : `Tài khoản admin ${adminEmail} đã tồn tại.`);
+    const result = await seedAdmin(ADMIN_SEED_PASSWORD);
+    if (result.action === 'created') {
+      console.log(`Đã tạo tài khoản super_admin ${result.email}.`);
+    } else if (result.action === 'upgraded') {
+      console.log(`Đã nâng cấp tài khoản ${result.email} lên super_admin.`);
+    } else {
+      console.log(`Tài khoản super_admin ${result.email} đã tồn tại.`);
+    }
   } finally {
     await mongoose.disconnect();
   }
@@ -55,4 +84,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { seedAdmin };
+module.exports = { seedAdmin, getAdminEmail, DEFAULT_ADMIN_EMAIL };

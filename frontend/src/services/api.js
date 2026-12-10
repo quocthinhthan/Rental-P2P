@@ -333,6 +333,8 @@ export const getAdminUserDetail = (id) => api.get(`/admin/users/${id}`);
 
 export const updateAdminUserStatus = (id, payload) => api.patch(`/admin/users/${id}/status`, payload);
 
+export const updateAdminUserRole = (id, payload) => api.patch(`/admin/users/${id}/role`, payload);
+
 export const getAdminAuditLogs = (params = {}) => {
   const queryString = buildAdminQueryString(params);
   return api.get(`/admin/audit-logs${queryString ? `?${queryString}` : ''}`);
@@ -438,6 +440,7 @@ const apiService = {
   getAdminUsers,
   getAdminUserDetail,
   updateAdminUserStatus,
+  updateAdminUserRole,
   getAdminAuditLogs,
   getBestsellers,
   uploadImages,

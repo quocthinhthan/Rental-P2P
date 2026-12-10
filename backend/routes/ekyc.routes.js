@@ -1,6 +1,6 @@
 // backend/routes/ekyc.routes.js
 const express = require('express');
-const { protect } = require('../middleware/auth.middleware');
+const { protect, requireP2PUser } = require('../middleware/auth.middleware');
 const {
   protectEkycMobileSession,
   protectEkycOwnerOrMobile
@@ -27,6 +27,7 @@ const noStoreHeaders = (req, res, next) => {
 const createEkycRouter = ({
   controller = defaultEkycController,
   protectUser = protect,
+  requireP2P = requireP2PUser,
   protectMobile = protectEkycMobileSession,
   protectOwnerOrMobile = protectEkycOwnerOrMobile,
   enableRateLimit = true
@@ -37,10 +38,10 @@ const createEkycRouter = ({
   router.use(noStoreHeaders);
 
   // Account verification summary (reusable by Web & future Mobile App)
-  router.get('/status', protectUser, controller.getEkycStatus);
+  router.get('/status', protectUser, requireP2P, controller.getEkycStatus);
 
   // Create verification session (QR for Desktop or DIRECT for Mobile)
-  router.post('/sessions', maybeLimit(ekycSessionLimiter), protectUser, controller.createVerificationSession);
+  router.post('/sessions', maybeLimit(ekycSessionLimiter), protectUser, requireP2P, controller.createVerificationSession);
 
   // Claim QR handoff token on Mobile browser (single-use atomic exchange)
   router.post('/sessions/claim', maybeLimit(ekycClaimLimiter), controller.claimVerificationSession);

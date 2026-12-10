@@ -6,8 +6,10 @@ const User = require('../models/User.model');
 const Message = require('../models/Message.model');
 const Dispute = require('../models/Dispute.model');
 const Review = require('../models/Review.model');
+const AuditLog = require('../models/AuditLog.model');
 const { publishToQueue } = require('../config/rabbitmq');
 const MESSAGES = require('../constants/messages.constant');
+const { PERMISSIONS, hasPermission } = require('../constants/rbac.constant');
 const { ItemStatus } = require('../enums/item.enum');
 const { RentalStatus, PaymentStatus } = require('../enums/rental.enum');
 const mongoose = require('mongoose');
@@ -597,8 +599,8 @@ exports.cancelRental = async (req, res) => {
 
     const isRenter = rental.renterId.equals(req.user._id);
     const isOwner = rental.ownerId.equals(req.user._id);
-    const isAdmin = req.user.role === 'admin';
-    if (!isRenter && !isOwner && !isAdmin) {
+    const canCancelAny = hasPermission(req.user, PERMISSIONS.RENTALS_CANCEL_ANY);
+    if (!isRenter && !isOwner && !canCancelAny) {
       return res.status(403).json({ message: MESSAGES.RENTAL.NOT_PARTICIPANT });
     }
 
@@ -610,11 +612,25 @@ exports.cancelRental = async (req, res) => {
       return res.status(400).json({ message: 'Không thể hủy đơn sau khi đã bàn giao. Vui lòng dùng luồng tranh chấp.' });
     }
 
-    if (rental.status === RentalStatus.PENDING_PAYMENT && !isRenter && !isAdmin) {
+    if (rental.status === RentalStatus.PENDING_PAYMENT && !isRenter && !canCancelAny) {
       return res.status(403).json({ message: MESSAGES.RENTAL.NOT_PARTICIPANT });
     }
 
+    const beforeStatus = rental.status;
+    const beforePaymentStatus = rental.paymentStatus;
     const cancelledRental = await applyRentalCancellation(rental, req.user._id, reason);
+
+    if (!isRenter && !isOwner && canCancelAny) {
+      await AuditLog.create({
+        actorId: req.user._id,
+        action: 'admin.rental.cancel',
+        targetType: 'Rental',
+        targetId: cancelledRental._id,
+        before: { status: beforeStatus, paymentStatus: beforePaymentStatus },
+        after: { status: cancelledRental.status, paymentStatus: cancelledRental.paymentStatus },
+        reason: String(reason || '').trim()
+      });
+    }
 
     publishToQueue({
       task: 'rental_status_changed',
@@ -762,9 +778,10 @@ exports.getContractByRentalId = async (req, res) => {
       return res.status(404).json({ message: 'Không tìm thấy đơn thuê' });
     }
 
-    // Chỉ người trong cuộc mới được xem hợp đồng
+    // Chỉ người trong cuộc hoặc quản trị viên có quyền rentals:read_any mới được xem hợp đồng
     const userId = req.user._id;
-    if (!rental.renterId.equals(userId) && !rental.ownerId.equals(userId)) {
+    const canReadAny = hasPermission(req.user, PERMISSIONS.RENTALS_READ_ANY);
+    if (!rental.renterId.equals(userId) && !rental.ownerId.equals(userId) && !canReadAny) {
       return res.status(403).json({ message: 'Bạn không có quyền xem hợp đồng này' });
     }
 
@@ -933,11 +950,11 @@ exports.getRentalDetail = async (req, res) => {
       return res.status(404).json({ message: MESSAGES.RENTAL.NOT_FOUND });
     }
 
-    // Only allow renter, owner, or admin to view
+    // Only allow renter, owner, or staff with rentals:read_any to view
     const isRenter = rental.renterId.equals(userId);
     const isOwner = rental.ownerId.equals(userId);
-    const isAdmin = req.user.role === 'admin';
-    if (!isRenter && !isOwner && !isAdmin) {
+    const canReadAny = hasPermission(req.user, PERMISSIONS.RENTALS_READ_ANY);
+    if (!isRenter && !isOwner && !canReadAny) {
       return res.status(403).json({ message: MESSAGES.RENTAL.NOT_PARTICIPANT });
     }
 
